@@ -22,6 +22,9 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
   - **Wi-Fi Share**: Built-in HTTP Web File Manager + Online Editor (`http://<IP>/`) and full Read-Write **WebDAV** (`http://<IP>/dav/`, mountable natively in macOS Finder / Windows Explorer).
 - **USB Disk Mode (`Disk Mode`)**
   - Exposes the microSD card over USB-C Mass Storage (TinyUSB) with one key press.
+- **NTP Mechanical Flip Clock & ESP32 Weather Station (`apps/flip_weather`)**
+  - Three live views (`UP`/`DOWN`): **Desk Flip Clock + Live Weather**, **Full-Screen `HH:MM:SS` Mechanical Flip Clock** (3D fold-down flip animation @ 35 FPS over 1 MHz HW I2C), and **3-Day Forecast Station** with 24×24 pixel-art weather icons.
+  - Reads/writes BYOK's onboard **PCF8563 hardware RTC** for instant offline time; wakes Wi-Fi periodically (default 30 min, configurable via `/sdcard/config/weather.json`) to sync SNTP + Open-Meteo weather (zero API key), then powers down Wi-Fi to maximize battery life.
 - **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
   - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
   - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).

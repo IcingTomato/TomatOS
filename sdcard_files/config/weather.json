@@ -1,0 +1,9 @@
+{
+  "city": "auto",
+  "lat": 0,
+  "lon": 0,
+  "tz_offset_min": 480,
+  "sync_interval_min": 30,
+  "ntp_server": "ntp.aliyun.com",
+  "units": "C"
+}
