@@ -21,6 +21,8 @@
 #define MAX_SD_APPS 24
 #define VISIBLE_ROWS 6
 
+static const char *TAG = "tomatos";
+
 typedef enum {
     SCR_MAIN = 0,
     SCR_APPS,
@@ -361,10 +363,20 @@ static void render_sysinfo(void) {
 
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    char l1[56], l2[56], l3[56], l4[56];
+    int mv = byok_power_battery_mv();
+    char l1[56], l2[64], l3[56], l4[56];
     snprintf(l1, sizeof(l1), "TomatOS v%s  ESP32-S3 16MB Flash / 2MB PSRAM", BYOK_OS_VERSION);
-    snprintf(l2, sizeof(l2), "MAC %02X:%02X:%02X:%02X:%02X:%02X   Batt %d%%",
-             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], s_batt_pct);
+    if (s_chg == BYOK_CHG_FULL) {
+        snprintf(l2, sizeof(l2), "MAC %02X:%02X:%02X:%02X:%02X:%02X  100%% FULL",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    } else if (s_chg == BYOK_CHG_CHARGING) {
+        snprintf(l2, sizeof(l2), "MAC %02X:%02X:%02X:%02X:%02X:%02X  CHARGING",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    } else {
+        snprintf(l2, sizeof(l2), "MAC %02X:%02X:%02X:%02X:%02X:%02X  %d%% %.2fV",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                 s_batt_pct, mv > 0 ? (mv / 1000.0f) : 0.0f);
+    }
 
     char ip[20] = "offline", ssid[33] = "-";
     byok_wifi_get_ip(ip, sizeof(ip));
@@ -540,6 +552,7 @@ static void handle_action_exec(bool long_press) {
                 break;
             case MENU_SYSINFO:
                 update_battery_cache(true);
+    ESP_LOGI(TAG, "Battery: %dmV (%d%%, chg=%d)", byok_power_battery_mv(), s_batt_pct, (int)s_chg);
                 s_scr = SCR_SYSINFO;
                 break;
             case MENU_POWEROFF:
@@ -703,6 +716,7 @@ void app_main(void) {
     }
 
     update_battery_cache(true);
+    ESP_LOGI(TAG, "Battery: %dmV (%d%%, chg=%d)", byok_power_battery_mv(), s_batt_pct, (int)s_chg);
     render_current();
 
     int64_t last_refresh_ms = esp_timer_get_time() / 1000LL;

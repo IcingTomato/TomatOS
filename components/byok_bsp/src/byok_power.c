@@ -16,7 +16,11 @@
 
 static const char *TAG = "byok_power";
 
-#define BYOK_BATT_DIV_RATIO 1.515f
+// Exact BYOK B01 resistor divider & offset calibration (matched to stock factory.bin):
+//   v_batt = (v_pin + 0.02f) * (5.0f / 3.0f) + 0.02f
+#define BYOK_BATT_DIV_RATIO   1.6666666f
+#define BYOK_BATT_PIN_OFFSET  0.02f
+#define BYOK_BATT_OUT_OFFSET  0.02f
 #define CFG_NVS_NS "byok_cfg"
 
 static bool s_bl_ready = false;
@@ -109,8 +113,8 @@ byok_charge_state_t byok_power_charge_state(void) {
     }
     int s1 = gpio_get_level(BYOK_GPIO_CHG_STAT1);
     int s2 = gpio_get_level(BYOK_GPIO_CHG_STAT2);
-    if (s1 == 0) return BYOK_CHG_CHARGING;
-    if (s2 == 0) return BYOK_CHG_FULL;
+    if (s1 == 0 && s2 == 1) return BYOK_CHG_CHARGING;
+    if (s1 == 1 && s2 == 0) return BYOK_CHG_FULL;
     return BYOK_CHG_DISCHARGE;
 }
 
@@ -129,35 +133,102 @@ static void batt_adc_init(void) {
     s_adc_ready = true;
 }
 
+static float s_v_ring[5] = {0};
+static int   s_v_idx = 0;
+static float s_v_avg = 0.0f;
+static bool  s_v_inited = false;
+static int   s_sag_streak = 0;
+static byok_charge_state_t s_last_chg = BYOK_CHG_DISCHARGE;
+
 int byok_power_battery_mv(void) {
     if (!s_adc_ready) batt_adc_init();
     if (!s_adc) return -1;
+
+    // Clear filter immediately when coming off USB charger (matches stock power_app.cpp)
+    byok_charge_state_t chg = byok_power_charge_state();
+    if (s_last_chg != BYOK_CHG_DISCHARGE && chg == BYOK_CHG_DISCHARGE) {
+        s_v_inited = false;
+    }
+    s_last_chg = chg;
+
+    // 64-sample average with stock BYOK outlier trimming (>10% spread drops min/max)
     long sum = 0;
+    int min_raw = 0x7fffffff;
+    int max_raw = 0;
     int n = 0;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < 64; i++) {
         int raw = 0;
         if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
             sum += raw;
+            if (raw < min_raw) min_raw = raw;
+            if (raw > max_raw) max_raw = raw;
             n++;
         }
+        if ((i & 15) == 15) taskYIELD();
     }
     if (!n) return -1;
+
     int raw_avg = (int)(sum / n);
+    if (n > 4 && (max_raw - min_raw) * 10 > raw_avg) {
+        raw_avg = (int)((sum - min_raw - max_raw) / (n - 2));
+    }
+
     int pin_mv = 0;
     if (s_adc_cali_ok) {
         adc_cali_raw_to_voltage(s_adc_cali, raw_avg, &pin_mv);
     } else {
         pin_mv = (raw_avg * 3100) / 4095;
     }
-    return (int)(pin_mv * BYOK_BATT_DIV_RATIO);
+
+    float v_pin = (float)pin_mv / 1000.0f;
+    float v_batt = (v_pin + BYOK_BATT_PIN_OFFSET) * BYOK_BATT_DIV_RATIO + BYOK_BATT_OUT_OFFSET;
+
+    if (!s_v_inited) {
+        for (int i = 0; i < 5; i++) s_v_ring[i] = v_batt;
+        s_v_avg = v_batt;
+        s_v_idx = 0;
+        s_sag_streak = 0;
+        s_v_inited = true;
+    } else {
+        float drop = s_v_avg - v_batt;
+        if (drop >= 0.05f && s_sag_streak < 2) {
+            // Reject brief Wi-Fi/BLE TX current-burst voltage sags
+            s_sag_streak++;
+        } else if (drop >= 0.15f || -drop >= 0.12f) {
+            // Real step change (e.g. USB charger plugged/unplugged): adapt immediately
+            for (int i = 0; i < 5; i++) s_v_ring[i] = v_batt;
+            s_v_avg = v_batt;
+            s_v_idx = 0;
+            s_sag_streak = 0;
+        } else {
+            s_sag_streak = 0;
+            s_v_ring[s_v_idx] = v_batt;
+            s_v_idx = (s_v_idx + 1) % 5;
+            float acc = 0.0f;
+            for (int i = 0; i < 5; i++) acc += s_v_ring[i];
+            s_v_avg = acc / 5.0f;
+        }
+    }
+
+    return (int)(s_v_avg * 1000.0f + 0.5f);
 }
 
 int byok_power_battery_pct(void) {
+    byok_charge_state_t chg = byok_power_charge_state();
     int mv = byok_power_battery_mv();
+    if (chg == BYOK_CHG_FULL) return 100;
+    // On BYOK B01, GPIO1 senses the power-path VSYS rail (~4.65V when USB-C is
+    // connected), so true LiPo SOC cannot be read while actively charging.
+    if (chg == BYOK_CHG_CHARGING && mv > 4300) return -1;
     if (mv < 0) return -1;
+
+    // Exact 21-point BYOK B01 LiPo discharge LUT (matched to stock factory.bin)
     static const int lut[][2] = {
-        {4200, 100}, {4100, 90}, {4000, 80}, {3900, 70}, {3800, 60},
-        {3700, 45},  {3600, 30}, {3500, 15}, {3400, 5},  {3300, 0},
+        {4160, 100}, {4100, 95}, {4050, 90}, {4010, 85}, {4000, 80},
+        {3910,  75}, {3890, 70}, {3850, 65}, {3840, 60}, {3810, 55},
+        {3780,  50}, {3760, 45}, {3740, 40}, {3720, 35}, {3690, 30},
+        {3680,  25}, {3660, 20}, {3640, 15}, {3590, 10}, {3390,  5},
+        {3000,   0},
     };
     const int N = (int)(sizeof(lut) / sizeof(lut[0]));
     if (mv >= lut[0][0]) return 100;
@@ -165,7 +236,9 @@ int byok_power_battery_pct(void) {
     for (int i = 0; i < N - 1; i++) {
         int hi = lut[i][0], lo = lut[i + 1][0];
         if (mv <= hi && mv >= lo) {
-            return lut[i + 1][1] + (mv - lo) * (lut[i][1] - lut[i + 1][1]) / (hi - lo);
+            int num = (mv - lo) * (lut[i][1] - lut[i + 1][1]);
+            int den = hi - lo;
+            return lut[i + 1][1] + (num + den / 2) / den;
         }
     }
     return 0;

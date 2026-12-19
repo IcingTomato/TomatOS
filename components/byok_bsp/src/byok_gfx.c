@@ -373,9 +373,15 @@ void byok_gfx_draw_status_icons(int right_x, int y, bool wifi, bool bt, int batt
         x -= pw;
         byok_gfx_str_ui(x, y + 1, pbuf, false);
         x -= 3;
+    } else if (charging) {
+        const char *clbl = "CHG";
+        int pw = byok_gfx_ui_width(clbl);
+        x -= pw;
+        byok_gfx_str_ui(x, y + 1, clbl, false);
+        x -= 3;
     }
     x -= 15;
-    byok_gfx_icon_battery(x, y, batt_pct >= 0 ? batt_pct : 0, charging);
+    byok_gfx_icon_battery(x, y, batt_pct >= 0 ? batt_pct : (charging ? 60 : 0), charging);
     if (charging) x -= 5;
     x -= (4 + 9);
     byok_gfx_icon_bt(x, y, bt);

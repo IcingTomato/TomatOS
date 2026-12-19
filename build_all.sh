@@ -10,12 +10,12 @@ fi
 
 echo "=== [1/2] Building TomatOS Launcher (factory) ==="
 cd "$ROOT/launcher"
-idf.py set-target esp32s3
+[ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 
 echo "=== [2/2] Building SSH_Terminal (SD app) ==="
 cd "$ROOT/apps/ssh_terminal"
-idf.py set-target esp32s3
+[ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 cp "$ROOT/apps/ssh_terminal/build/SSH_Terminal.bin" "$ROOT/sdcard_files/apps/01_SSH_Terminal.bin"
 
