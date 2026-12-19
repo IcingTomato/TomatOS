@@ -28,6 +28,10 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
 - **2.4 GHz Wi-Fi Channel Analyzer (`apps/wifi_analyzer`)**
   - Pure read-only passive diagnostic utility inspired by classic ESP32 Wi-Fi Analyzer (standard `esp_wifi_scan_start` AP scanning only — no packet injection or promiscuous sniffing).
   - Four live views: **Spectrum** (channels 1–13 20/40 MHz RSSI trapezoid curves + cleanest `{1, 6, 11}` recommendation), **Channel Load** (co-channel & adjacent-channel congestion bar chart), **AP List** (SSID, channel, RSSI, security & signal bars), and **RSSI Tracker** (fast single-channel live waveform with Hi/Lo stats for router placement).
+- **Viz1090 Live ADS-B Flight Radar (`apps/viz1090`)**
+  - Cyberdeck ATC radar scope inspired by `nmatsuda/viz1090`, with 20 FPS dead-reckoning motion, rotating radar sweep beam, range rings, breadcrumb flight trails, heading vectors, and non-overlapping callsign/FL tags.
+  - Four live views: **Split-Screen Radar Scope + Telemetry Strip**, **240×70 Wide Panoramic Map**, **Traffic Board (`view1090` style)**, and **Altitude Vertical Situation Display (VSD)**.
+  - Works zero-config over Wi-Fi via free open ADS-B feeds (`opendata.adsb.fi` primary + `api.adsb.lol` fallback, 10 built-in global airspace sectors + auto IP geo), or points to your own local LAN `dump1090` / `readsb` / `tar1090` `aircraft.json` via `/sdcard/config/viz1090.json`.
 - **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
   - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
   - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).
@@ -75,6 +79,7 @@ This builds:
 - `sdcard_files/apps/01_SSH_Terminal.bin`
 - `sdcard_files/apps/02_Flip_Weather.bin`
 - `sdcard_files/apps/04_WiFi_Analyzer.bin`
+- `sdcard_files/apps/05_Viz1090.bin`
 
 ### 3. (Optional) Patch Your Own Stock Firmware for Seamless Switching
 Generate a patched `Origin FW` image (`LIGHT + EXECUTE` → instant return to TomatOS) from your own 16 MB backup or extracted `factory.bin`:
@@ -112,6 +117,7 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 | **Text Editor** | `Ctrl+S` / `Esc` | Save / Exit |
 | **Flip Weather** | `UP` / `DOWN` / `EXECUTE` | Switch view / Force Wi-Fi sync |
 | **Wi-Fi Analyzer** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Spectrum ↔ Load / AP List → RSSI Tracker / Back |
+| **Viz1090 Radar** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Cycle locked flight / Quick Menu (View·Range·Sector) / Back |
 
 ---
 
@@ -122,7 +128,8 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 ├── apps/
 │   ├── ssh_terminal/       # Portable SSH-2 VT100 terminal SD app
 │   ├── flip_weather/       # NTP Mechanical Flip Clock + Weather Station SD app
-│   └── wifi_analyzer/      # Passive 2.4 GHz Wi-Fi Channel Spectrum & RSSI Analyzer SD app
+│   ├── wifi_analyzer/      # Passive 2.4 GHz Wi-Fi Channel Spectrum & RSSI Analyzer SD app
+│   └── viz1090/            # Live ADS-B Flight Radar Scope (viz1090-style) SD app
 ├── components/
 │   └── byok_bsp/           # Shared BSP: UC1611s LCD, fonts, GFX, buttons, SD, Wi-Fi, BLE HID, OTA, USB-Serial
 ├── launcher/               # TomatOS factory launcher, Dino boot anim, File Manager, Web/WebDAV server, Disk Mode

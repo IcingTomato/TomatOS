@@ -1,0 +1,8 @@
+{
+  "sector": "auto",
+  "lat": 0,
+  "lon": 0,
+  "range_nm": 60,
+  "poll_sec": 6,
+  "source_url": ""
+}
