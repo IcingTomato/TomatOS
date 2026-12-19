@@ -1,0 +1,5 @@
+# Override relative partition table path (apps/<name> is 2 levels deep)
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
+
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=20

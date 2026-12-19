@@ -8,22 +8,28 @@ if [ -f "$IDF_EXPORT" ]; then
     source "$IDF_EXPORT"
 fi
 
-echo "=== [1/3] Building TomatOS Launcher (factory) ==="
+echo "=== [1/4] Building TomatOS Launcher (factory) ==="
 cd "$ROOT/launcher"
 [ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 
-echo "=== [2/3] Building SSH_Terminal (SD app) ==="
+echo "=== [2/4] Building SSH_Terminal (SD app) ==="
 cd "$ROOT/apps/ssh_terminal"
 [ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 cp "$ROOT/apps/ssh_terminal/build/SSH_Terminal.bin" "$ROOT/sdcard_files/apps/01_SSH_Terminal.bin"
 
-echo "=== [3/3] Building Flip_Weather (SD app) ==="
+echo "=== [3/4] Building Flip_Weather (SD app) ==="
 cd "$ROOT/apps/flip_weather"
 [ -f sdkconfig ] || idf.py set-target esp32s3
 idf.py build
 cp "$ROOT/apps/flip_weather/build/Flip_Weather.bin" "$ROOT/sdcard_files/apps/02_Flip_Weather.bin"
+
+echo "=== [4/4] Building WiFi_Analyzer (SD app) ==="
+cd "$ROOT/apps/wifi_analyzer"
+[ -f sdkconfig ] || idf.py set-target esp32s3
+idf.py build
+cp "$ROOT/apps/wifi_analyzer/build/WiFi_Analyzer.bin" "$ROOT/sdcard_files/apps/04_WiFi_Analyzer.bin"
 
 if [ -f "$ROOT/../extracted/factory.bin" ] && [ -f "$ROOT/patch_origin_fw.py" ]; then
     echo "=== [+] Generating patched Origin FW (LIGHT+EXEC -> TomatOS) ==="

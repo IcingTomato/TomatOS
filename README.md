@@ -25,6 +25,9 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
 - **NTP Mechanical Flip Clock & ESP32 Weather Station (`apps/flip_weather`)**
   - Three live views (`UP`/`DOWN`): **Desk Flip Clock + Live Weather**, **Full-Screen `HH:MM:SS` Mechanical Flip Clock** (3D fold-down flip animation @ 35 FPS over 1 MHz HW I2C), and **3-Day Forecast Station** with 24×24 pixel-art weather icons.
   - Reads/writes BYOK's onboard **PCF8563 hardware RTC** for instant offline time; wakes Wi-Fi periodically (default 30 min, configurable via `/sdcard/config/weather.json`) to sync SNTP + Open-Meteo weather (zero API key), then powers down Wi-Fi to maximize battery life.
+- **2.4 GHz Wi-Fi Channel Analyzer (`apps/wifi_analyzer`)**
+  - Pure read-only passive diagnostic utility inspired by classic ESP32 Wi-Fi Analyzer (standard `esp_wifi_scan_start` AP scanning only — no packet injection or promiscuous sniffing).
+  - Four live views: **Spectrum** (channels 1–13 20/40 MHz RSSI trapezoid curves + cleanest `{1, 6, 11}` recommendation), **Channel Load** (co-channel & adjacent-channel congestion bar chart), **AP List** (SSID, channel, RSSI, security & signal bars), and **RSSI Tracker** (fast single-channel live waveform with Hi/Lo stats for router placement).
 - **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
   - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
   - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).
@@ -63,13 +66,15 @@ Always dump a full 16 MB backup before flashing anything:
 esptool --chip esp32s3 --port /dev/cu.usbmodem* read-flash 0x0 0x1000000 ../byok_stock_flash_16MB.bin
 ```
 
-### 2. Build TomatOS Launcher & SSH Terminal
+### 2. Build TomatOS Launcher & SD Apps
 ```bash
 ./build_all.sh
 ```
 This builds:
 - `launcher/build/BYOK_Launcher.bin` (plus `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`)
 - `sdcard_files/apps/01_SSH_Terminal.bin`
+- `sdcard_files/apps/02_Flip_Weather.bin`
+- `sdcard_files/apps/04_WiFi_Analyzer.bin`
 
 ### 3. (Optional) Patch Your Own Stock Firmware for Seamless Switching
 Generate a patched `Origin FW` image (`LIGHT + EXECUTE` → instant return to TomatOS) from your own 16 MB backup or extracted `factory.bin`:
@@ -105,6 +110,8 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 | **SSH Terminal** | `EXECUTE` | Quick command menu |
 | **SSH Terminal** | `Ctrl+Alt+Q` | Return to TomatOS |
 | **Text Editor** | `Ctrl+S` / `Esc` | Save / Exit |
+| **Flip Weather** | `UP` / `DOWN` / `EXECUTE` | Switch view / Force Wi-Fi sync |
+| **Wi-Fi Analyzer** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Spectrum ↔ Load / AP List → RSSI Tracker / Back |
 
 ---
 
@@ -113,7 +120,9 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 ```text
 .
 ├── apps/
-│   └── ssh_terminal/       # Portable SSH-2 VT100 terminal SD app
+│   ├── ssh_terminal/       # Portable SSH-2 VT100 terminal SD app
+│   ├── flip_weather/       # NTP Mechanical Flip Clock + Weather Station SD app
+│   └── wifi_analyzer/      # Passive 2.4 GHz Wi-Fi Channel Spectrum & RSSI Analyzer SD app
 ├── components/
 │   └── byok_bsp/           # Shared BSP: UC1611s LCD, fonts, GFX, buttons, SD, Wi-Fi, BLE HID, OTA, USB-Serial
 ├── launcher/               # TomatOS factory launcher, Dino boot anim, File Manager, Web/WebDAV server, Disk Mode
