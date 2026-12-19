@@ -1,0 +1,136 @@
+# TomatOS for BYOK (ESP32-S3)
+
+A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyboard") B01** handheld writer — turning it into a dual-bootable **LovyanLauncher-style SD App Launcher**, **Portable SSH-2 VT100 Terminal**, **On-device File Manager & Text Editor**, and **Wireless Web / WebDAV File Server**, while keeping **seamless 1-combo switching with the original BYOK stock firmware (`Origin FW`)**.
+
+> 专为 **BYOK (ESP32-S3, 240×80 单色 UC1611s 屏)** 打造的开源自定义固件套件：SD 卡多应用启动器、便携 SSH-2 终端、本机文件管理器与文本编辑器、无线 Web/WebDAV 传文件，以及与原生固件（`Origin FW`）的无缝双向秒切。
+
+---
+
+## Features
+
+- **Factory-Exact UC1611s Display Driver (`components/byok_bsp`)**
+  - Exact 1/80-duty monochrome panel initialization (`0xF1 0x4F`, N-line inversion, 1-bit B&W, calibrated NVS contrast `VBIAS`), crisp 5px/6px proportional UI font, pixel-art Wi-Fi / BLE / Battery icons, and live on-device contrast & backlight calibration.
+- **Chrome 404 T-Rex Dino Boot Animation**
+  - Parallel CPU0 init (microSD, Wi-Fi auto-connect, BLE HID keyboard reconnect) while the Dino jumps over cacti across the 240×80 screen.
+- **SD Card App Loader (`Apps`)**
+  - Scans `/sdcard/apps/*.bin`, validates ESP32-S3 headers, caches the active app in `ota_0` (`FAST` instant re-launch in <1s), and lets you add any ESP32-S3 `.bin` (≤ 3 MB) with an optional sidecar `.json`.
+  - **Hardware Escape Hatch**: Custom bootloader checks **`LIGHT` (GPIO 11)** held for 2s at boot to erase `otadata` and force-boot TomatOS (`factory`), preserving NVS and `assets`.
+- **On-Device File Manager, Text Editor & Wireless Web/WebDAV (`Files`)**
+  - Browse `/sdcard`, create/delete files & folders, and edit configs directly on BYOK in a 48×9 PSRAM text editor (BLE/USB keyboard or 5-button fallback, `Ctrl+S` to save).
+  - **Wi-Fi Share**: Built-in HTTP Web File Manager + Online Editor (`http://<IP>/`) and full Read-Write **WebDAV** (`http://<IP>/dav/`, mountable natively in macOS Finder / Windows Explorer).
+- **USB Disk Mode (`Disk Mode`)**
+  - Exposes the microSD card over USB-C Mass Storage (TinyUSB) with one key press.
+- **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
+  - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
+  - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).
+  - Tuned Wi-Fi + BLE coexistence (main/SSH/LCD loop on CPU1, BT priority while keyboard connected, 6s supervision timeout) so BLE keyboards stay rock-solid during active SSH sessions.
+- **Seamless `Origin FW` Dual-Boot Patcher (`patch_origin_fw.py`)**
+  - Non-destructively patches your own dumped BYOK stock firmware with a 56-byte Xtensa hook inside `app_main`'s button dispatcher so pressing **`LIGHT + EXECUTE`** anywhere in Origin FW cleanly saves/unmounts and reboots straight back into TomatOS.
+  - **No proprietary BYOK firmware binaries are included in this repository** — dump your own device's flash and patch it locally.
+
+---
+
+## Hardware & Partition Layout
+
+- **SoC**: ESP32-S3 (16 MB DIO 80 MHz Flash, 2 MB Quad PSRAM)
+- **Display**: 240×80 monochrome UC1611s LCD + PWM backlight
+- **Buttons**: `UP` (GPIO 15), `DOWN` (GPIO 7), `EXECUTE` (GPIO 16), `LIGHT` (GPIO 11), `POWER/WAKE` (GPIO 6)
+- **Storage**: microSD card slot (SDMMC / FATFS)
+- **Partition Table ([partitions.csv](partitions.csv))**:
+  Matches stock BYOK flash layout so `nvs` (`0x9000`) and `assets` (`0x912000`) remain intact:
+  - `factory` (`0x10000`, 3 MB) — TomatOS Launcher
+  - `ota_0` (`0x310000`, 3 MB) — Dynamic SD App slot (`SSH Terminal`, `Origin FW`, custom apps)
+  - `ota_1` (`0x610000`, 3 MB) — Secondary slot
+  - `otadata` (`0x910000`, 8 KB) — Active boot selector
+  - `assets` (`0x912000`, 256 KB) — Preserved for stock BYOK firmware
+
+---
+
+## Quick Start
+
+### Prerequisites
+- [ESP-IDF v5.3+](https://docs.espressif.com/projects/esp-idf/en/v5.3.2/esp32s3/get-started/) installed (default path `~/esp/esp-idf`, or export `IDF_PATH`)
+- Python 3 + `esptool`
+
+### 1. Back Up Your Stock BYOK Flash First!
+Always dump a full 16 MB backup before flashing anything:
+```bash
+esptool --chip esp32s3 --port /dev/cu.usbmodem* read-flash 0x0 0x1000000 ../byok_stock_flash_16MB.bin
+```
+
+### 2. Build TomatOS Launcher & SSH Terminal
+```bash
+./build_all.sh
+```
+This builds:
+- `launcher/build/BYOK_Launcher.bin` (plus `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`)
+- `sdcard_files/apps/01_SSH_Terminal.bin`
+
+### 3. (Optional) Patch Your Own Stock Firmware for Seamless Switching
+Generate a patched `Origin FW` image (`LIGHT + EXECUTE` → instant return to TomatOS) from your own 16 MB backup or extracted `factory.bin`:
+```bash
+python3 patch_origin_fw.py ../byok_stock_flash_16MB.bin sdcard_files/apps/03_BYOK_Stock.bin
+```
+The script verifies exact instruction bytes, assembles the Xtensa hook via `xtensa-esp32s3-elf-as`/`ld`, recalculates both the ESP32-S3 XOR checksum and SHA-256 hash, and validates the output with `esptool image-info`.
+
+### 4. Flash TomatOS Launcher
+```bash
+python3 flash_launcher.py
+```
+`flash_launcher.py` writes only `bootloader`, `partition-table`, `factory`, and `otadata`, leaving `nvs` and `assets` completely untouched.
+
+### 5. Copy SD Card Files
+Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Share`**) and copy:
+- `sdcard_files/apps/` → `/apps/` (`01_SSH_Terminal.bin`, `01_SSH_Terminal.json`, and your locally patched `03_BYOK_Stock.bin` + `03_BYOK_Stock.json`)
+- `sdcard_files/config/` → `/config/` (`wifi.json`, `ssh_hosts.json` — edit with your own Wi-Fi & SSH details, or edit directly on-device via `Files`!)
+
+---
+
+## Controls Cheat Sheet
+
+| Context | Key / Combo | Action |
+|---|---|---|
+| **Any App / Origin FW** | **`LIGHT + EXECUTE`** | Instant return to TomatOS |
+| **Hardware Failsafe** | Hold **`LIGHT`** 2s at power-on | Force-boot TomatOS from bootloader |
+| **Launcher** | `UP` / `DOWN` / `EXECUTE` | Navigate & open item |
+| **Launcher** | Hold `LIGHT` | Live LCD contrast calibrator |
+| **Launcher** | `POWER` | Back / Sleep |
+| **SSH Terminal** | `LIGHT` or `Ctrl+]` | Cycle font (`48×11` → `60×13` → `40×10`) |
+| **SSH Terminal** | `UP` / `DOWN` | Scroll 200-line history |
+| **SSH Terminal** | `EXECUTE` | Quick command menu |
+| **SSH Terminal** | `Ctrl+Alt+Q` | Return to TomatOS |
+| **Text Editor** | `Ctrl+S` / `Esc` | Save / Exit |
+
+---
+
+## Repository Structure
+
+```text
+.
+├── apps/
+│   └── ssh_terminal/       # Portable SSH-2 VT100 terminal SD app
+├── components/
+│   └── byok_bsp/           # Shared BSP: UC1611s LCD, fonts, GFX, buttons, SD, Wi-Fi, BLE HID, OTA, USB-Serial
+├── launcher/               # TomatOS factory launcher, Dino boot anim, File Manager, Web/WebDAV server, Disk Mode
+├── sdcard_files/
+│   ├── apps/               # App metadata (.json); .bin outputs are gitignored
+│   └── config/             # Example wifi.json & ssh_hosts.json templates
+├── partitions.csv          # Stock-compatible 16 MB partition table
+├── sdkconfig.common        # Shared ESP-IDF settings (16 MB DIO, 2 MB PSRAM, CPU1 main task, BT+Wi-Fi coex)
+├── build_all.sh            # Build Launcher + SSH Terminal (+ optional Origin FW patch)
+├── flash_launcher.py       # Non-destructive TomatOS flasher (preserves NVS & assets)
+├── patch_origin_fw.py      # Surgical Xtensa patcher for your own BYOK stock firmware
+└── restore_stock.sh        # One-command full 16 MB stock backup restorer
+```
+
+---
+
+## Restoring Original Stock BYOK
+
+```bash
+./restore_stock.sh ../byok_stock_flash_16MB.bin
+```
+
+## License
+
+[MIT](LICENSE) — Note: This repository contains only original open-source TomatOS code and tooling; it does not distribute any proprietary BYOK firmware binaries or assets.

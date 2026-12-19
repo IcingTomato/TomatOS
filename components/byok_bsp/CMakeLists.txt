@@ -1,0 +1,34 @@
+idf_component_register(
+    SRCS
+        "src/byok_power.c"
+        "src/byok_lcd.c"
+        "src/byok_gfx.c"
+        "src/byok_buttons.c"
+        "src/byok_led.c"
+        "src/byok_sd.c"
+        "src/byok_ota.c"
+        "src/byok_wifi.c"
+        "src/byok_usb_serial.c"
+        "src/byok_keymap.c"
+        "src/byok_ble_kb.c"
+        "src/esp_hid_gap.c"
+    INCLUDE_DIRS "include"
+    REQUIRES
+        driver
+        esp_adc
+        esp_common
+        esp_event
+        esp_netif
+        esp_wifi
+        esp_timer
+        app_update
+        esp_app_format
+        fatfs
+        sdmmc
+        nvs_flash
+        json
+        log
+        bt
+        esp_hid
+        esp_coex
+)

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+IDF_EXPORT="${IDF_PATH:-$HOME/esp/esp-idf}/export.sh"
+if [ -f "$IDF_EXPORT" ]; then
+    # shellcheck disable=SC1090
+    source "$IDF_EXPORT"
+fi
+
+echo "=== [1/2] Building TomatOS Launcher (factory) ==="
+cd "$ROOT/launcher"
+idf.py set-target esp32s3
+idf.py build
+
+echo "=== [2/2] Building SSH_Terminal (SD app) ==="
+cd "$ROOT/apps/ssh_terminal"
+idf.py set-target esp32s3
+idf.py build
+cp "$ROOT/apps/ssh_terminal/build/SSH_Terminal.bin" "$ROOT/sdcard_files/apps/01_SSH_Terminal.bin"
+
+if [ -f "$ROOT/../extracted/factory.bin" ] && [ -f "$ROOT/patch_origin_fw.py" ]; then
+    echo "=== [3/3] Generating patched Origin FW (LIGHT+EXEC -> TomatOS) ==="
+    python3 "$ROOT/patch_origin_fw.py"
+fi
+
+echo ""
+echo "=== BUILD COMPLETE ==="
+ls -lh "$ROOT/launcher/build/BYOK_Launcher.bin" \
+       "$ROOT/launcher/build/bootloader/bootloader.bin" \
+       "$ROOT/launcher/build/partition_table/partition-table.bin" \
+       "$ROOT/sdcard_files/apps/"*.bin

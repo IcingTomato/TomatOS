@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Local Workstation",
+    "host": "192.168.1.100",
+    "port": 22,
+    "user": "your_user",
+    "password": ""
+  },
+  {
+    "name": "Linux Server",
+    "host": "192.168.1.10",
+    "port": 22,
+    "user": "ubuntu",
+    "password": "",
+    "key": "/sdcard/keys/id_rsa"
+  }
+]
