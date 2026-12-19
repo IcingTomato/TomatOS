@@ -78,6 +78,7 @@ esp_err_t byok_wifi_init(void) {
 
 void byok_wifi_deinit(void) {
     if (!s_inited) return;
+    s_retries = 99;
     esp_wifi_disconnect();
     esp_wifi_stop();
     esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_evt_handler);
@@ -87,6 +88,10 @@ void byok_wifi_deinit(void) {
     s_ip_str[0] = 0;
     s_ssid_str[0] = 0;
     s_inited = false;
+}
+
+bool byok_wifi_is_enabled(void) {
+    return s_inited;
 }
 
 int byok_wifi_scan(byok_wifi_ap_t *out, int max_aps) {

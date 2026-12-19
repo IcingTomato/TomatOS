@@ -12,6 +12,9 @@ bool byok_keymap_from_hid(uint8_t modifiers, uint8_t usage, byok_key_t *out);
 
 // BLE HID Keyboard Host (NimBLE + esp_hidh, bonds persisted in NVS across Launcher & SD Apps!)
 esp_err_t   byok_ble_kb_init(QueueHandle_t key_q);
+esp_err_t   byok_ble_kb_enable(QueueHandle_t key_q);
+void        byok_ble_kb_disable(void);
+bool        byok_ble_kb_is_enabled(void);
 int         byok_ble_kb_scan(int seconds);
 const char *byok_ble_kb_scan_name(int index);
 esp_err_t   byok_ble_kb_connect_index(int index);

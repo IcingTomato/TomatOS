@@ -36,6 +36,7 @@ esp_err_t byok_wifi_save_cred(const char *ssid, const char *password);
 esp_err_t byok_wifi_autoconnect(int timeout_ms, char *connected_ssid, size_t ssid_len);
 
 // Live status
+bool      byok_wifi_is_enabled(void);
 bool      byok_wifi_is_connected(void);
 bool      byok_wifi_get_ip(char *buf, size_t len);
 bool      byok_wifi_get_ssid(char *buf, size_t len);

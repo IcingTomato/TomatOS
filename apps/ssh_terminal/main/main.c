@@ -172,8 +172,9 @@ static void render_hosts(void) {
         } else {
             snprintf(line, sizeof(line), "Return to TomatOS");
         }
-        byok_gfx_str_ui_max(9, y, line, BYOK_LCD_W - 4, false);
+        byok_gfx_str_ui_max(9, y, line, BYOK_LCD_W - 8, false);
     }
+    byok_gfx_scrollbar(236, 14, 50, total, 5, s_scroll);
 
     byok_gfx_hline(0, 68, BYOK_LCD_W, true);
     if (s_sel < s_host_count) {
@@ -478,13 +479,16 @@ void app_main(void) {
     load_hosts_json();
     ssh_client_global_init();
 
-    // Initialize BLE controller FIRST (idle) so Wi-Fi starts with software coexist=1!
+    // Initialize BLE controller FIRST (idle) if enabled so Wi-Fi starts with software coexist=1!
     s_key_q = xQueueCreate(64, sizeof(byok_key_t));
     byok_usb_serial_input_start(s_key_q);
-    bool ble_ok = (byok_ble_kb_init(s_key_q) == ESP_OK);
+    bool bt_en = byok_settings_load_bt_enabled();
+    bool ble_ok = bt_en && (byok_ble_kb_init(s_key_q) == ESP_OK);
 
     // Connect Wi-Fi FIRST while BLE is idle so association never collides with BLE handshake!
-    byok_wifi_autoconnect(7000, NULL, 0);
+    if (byok_settings_load_wifi_enabled()) {
+        byok_wifi_autoconnect(7000, NULL, 0);
+    }
 
     // Now auto-reconnect bonded BLE keyboard under active coexist=1
     if (ble_ok) {

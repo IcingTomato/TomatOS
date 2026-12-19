@@ -320,6 +320,11 @@ static void ed_move_vertical(int delta) {
 
 static void open_wifi_share(void) {
     if (!byok_wifi_is_connected()) {
+        if (!byok_settings_load_wifi_enabled()) {
+            byok_gfx_toast("WI-FI IS OFF", "Enable Wi-Fi in Settings", "then open Wi-Fi Share");
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            return;
+        }
         byok_gfx_toast("WI-FI SHARE", "Connecting saved Wi-Fi...", "");
         byok_wifi_autoconnect(7000, NULL, 0);
     }
@@ -384,8 +389,7 @@ static void render_browse(bool wifi, bool bt, int batt_pct, bool charging) {
         byok_gfx_str_ui(tx, y, tag, false);
     }
 
-    if (s_scroll > 0) byok_gfx_str_ui(234, 14, "^", false);
-    if (s_scroll + FM_VIS_ROWS < s_count) byok_gfx_str_ui(234, 54, "v", false);
+    byok_gfx_scrollbar(236, 14, 50, s_count, FM_VIS_ROWS, s_scroll);
 
     draw_footer("EXEC:Open   HOLD/Tab:Menu   PWR:Back");
     byok_lcd_flush();

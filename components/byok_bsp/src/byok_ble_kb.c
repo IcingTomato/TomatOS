@@ -42,6 +42,8 @@ static volatile bool s_conn_task_running = false;
 static volatile bool s_scanning = false;
 static volatile bool s_reconnect_by_name = false;
 static volatile bool s_fresh_pair_next = false;
+static bool s_ble_inited = false;
+static volatile bool s_ble_enabled = false;
 
 static bool find_active_ble_conn(struct ble_gap_conn_desc *out) {
     ble_addr_t a;
@@ -180,7 +182,7 @@ static void hidh_cb(void *handler_args, esp_event_base_t base, int32_t id, void 
             if (p->close.reason == 517 || p->close.reason == 518 || p->close.reason == 534) {
                 s_fresh_pair_next = true;
             }
-            if (s_want_conn && !s_scanning) {
+            if (s_ble_enabled && s_want_conn && !s_scanning) {
                 // Try direct reconnect to bonded address first before falling back to scanning
                 s_reconnect_by_name = false;
                 ensure_conn_task();
@@ -343,6 +345,10 @@ static void ensure_conn_task(void) {
 
 esp_err_t byok_ble_kb_init(QueueHandle_t key_q) {
     s_q = key_q;
+    if (s_ble_inited) {
+        s_ble_enabled = true;
+        return ESP_OK;
+    }
     esp_err_t r = esp_hid_gap_init(HIDH_BLE_MODE);
     if (r != ESP_OK) return r;
     esp_hidh_config_t cfg = {.callback = hidh_cb, .event_stack_size = 4096, .callback_arg = NULL};
@@ -362,10 +368,43 @@ esp_err_t byok_ble_kb_init(QueueHandle_t key_q) {
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_store_config_init();
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    return esp_nimble_enable(ble_host_task);
+    r = esp_nimble_enable(ble_host_task);
+    if (r == ESP_OK) {
+        s_ble_inited = true;
+        s_ble_enabled = true;
+    }
+    return r;
 }
 
+esp_err_t byok_ble_kb_enable(QueueHandle_t key_q) {
+    esp_err_t r = byok_ble_kb_init(key_q);
+    if (r != ESP_OK) return r;
+    s_ble_enabled = true;
+    byok_ble_kb_autoreconnect();
+    return ESP_OK;
+}
+
+void byok_ble_kb_disable(void) {
+    s_ble_enabled = false;
+    s_want_conn = false;
+    s_rep_usage = 0;
+    if (!s_ble_inited) return;
+    ble_gap_conn_cancel();
+    ble_gap_disc_cancel();
+    for (int i = 0; i < 60 && s_conn_task_running; i++) vTaskDelay(pdMS_TO_TICKS(50));
+    drop_stale_dev();
+    struct ble_gap_conn_desc d;
+    if (find_active_ble_conn(&d)) {
+        ble_gap_terminate(d.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+    post_bt_evt(BYOK_KEY_EVT_BT_DISCONNECTED);
+}
+
+bool byok_ble_kb_is_enabled(void) { return s_ble_enabled; }
+
 int byok_ble_kb_scan(int seconds) {
+    if (!s_ble_inited) return 0;
     size_t n = 0;
     esp_hid_scan_result_t *res = NULL;
     s_nhits = 0;
@@ -394,6 +433,7 @@ const char *byok_ble_kb_scan_name(int index) {
 }
 
 esp_err_t byok_ble_kb_connect_index(int index) {
+    if (!s_ble_inited) return ESP_ERR_INVALID_STATE;
     if (index < 0 || index >= s_nhits) return ESP_ERR_INVALID_ARG;
     s_want_conn = false;
     ble_gap_conn_cancel();
@@ -402,10 +442,12 @@ esp_err_t byok_ble_kb_connect_index(int index) {
     snprintf(s_name, sizeof(s_name), "%s", s_hits[index].name);
     memcpy(s_conn_bda, s_hits[index].bda, 6);
     s_conn_type = s_hits[index].type;
-    ble_addr_t a;
-    a.type = s_conn_type;
-    memcpy(a.val, s_conn_bda, 6);
-    ble_gap_unpair(&a);
+    if (s_ble_inited) {
+        ble_addr_t a;
+        a.type = s_conn_type;
+        memcpy(a.val, s_conn_bda, 6);
+        ble_gap_unpair(&a);
+    }
     kb_save();
     s_reconnect_by_name = false;
     s_want_conn = true;
@@ -414,6 +456,7 @@ esp_err_t byok_ble_kb_connect_index(int index) {
 }
 
 void byok_ble_kb_autoreconnect(void) {
+    if (!s_ble_inited || !s_ble_enabled) return;
     if (kb_load()) {
         drop_stale_dev();
         s_reconnect_by_name = false; // direct open to bonded identity address first!
@@ -447,10 +490,12 @@ void byok_ble_kb_forget_saved(void) {
         nvs_commit(h);
         nvs_close(h);
     }
-    ble_addr_t a;
-    a.type = s_conn_type;
-    memcpy(a.val, s_conn_bda, 6);
-    ble_gap_unpair(&a);
+    if (s_ble_inited) {
+        ble_addr_t a;
+        a.type = s_conn_type;
+        memcpy(a.val, s_conn_bda, 6);
+        ble_gap_unpair(&a);
+    }
 }
 
 bool byok_ble_kb_is_connected(void) { return s_dev != NULL; }
@@ -470,6 +515,9 @@ void byok_ble_kb_set_wifi_priority(bool prefer_wifi) {
 #else
 
 esp_err_t   byok_ble_kb_init(QueueHandle_t key_q) { (void)key_q; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t   byok_ble_kb_enable(QueueHandle_t key_q) { (void)key_q; return ESP_ERR_NOT_SUPPORTED; }
+void        byok_ble_kb_disable(void) {}
+bool        byok_ble_kb_is_enabled(void) { return false; }
 int         byok_ble_kb_scan(int seconds) { (void)seconds; return 0; }
 const char *byok_ble_kb_scan_name(int index) { (void)index; return ""; }
 esp_err_t   byok_ble_kb_connect_index(int index) { (void)index; return ESP_ERR_NOT_SUPPORTED; }

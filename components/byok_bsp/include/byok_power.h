@@ -22,11 +22,15 @@ int  byok_power_battery_mv(void);
 int  byok_power_battery_pct(void);
 byok_charge_state_t byok_power_charge_state(void);
 
-// Persist / restore backlight, contrast & LCD bias settings in NVS
+// Persist / restore backlight, contrast, LCD bias & radio toggles in NVS
 void byok_settings_load(int *backlight_pct, uint8_t *contrast);
 void byok_settings_save(int backlight_pct, uint8_t contrast);
 uint8_t byok_settings_load_bias(void);
 void byok_settings_save_bias(uint8_t bias_idx);
+bool byok_settings_load_wifi_enabled(void);
+void byok_settings_save_wifi_enabled(bool enabled);
+bool byok_settings_load_bt_enabled(void);
+void byok_settings_save_bt_enabled(bool enabled);
 
 // Power off cleanly (on USB power, restarts instead)
 void byok_power_off(void);

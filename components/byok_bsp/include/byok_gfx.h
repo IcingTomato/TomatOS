@@ -46,4 +46,5 @@ void byok_gfx_draw_status_icons(int right_x, int y, bool wifi, bool bt, int batt
 void byok_gfx_statusbar(const char *left, const char *right);
 void byok_gfx_statusbar_icons(const char *left, bool wifi, bool bt, int batt_pct, bool charging);
 void byok_gfx_progress(int x, int y, int w, int h, int pct);
+void byok_gfx_scrollbar(int x, int y, int h, int total, int visible, int scroll);
 void byok_gfx_toast(const char *title, const char *line1, const char *line2);

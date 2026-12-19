@@ -40,8 +40,6 @@ typedef enum {
     MENU_APPS = 0,
     MENU_FILES,
     MENU_DISK,
-    MENU_WIFI,
-    MENU_BT,
     MENU_SETTINGS,
     MENU_SYSINFO,
     MENU_POWEROFF,
@@ -52,12 +50,21 @@ static const char *MAIN_NAMES[MENU_COUNT] = {
     "Apps",
     "Files",
     "Disk Mode",
-    "Wi-Fi Setup",
-    "Bluetooth",
     "Settings",
     "System Info",
     "Power Off",
 };
+
+typedef enum {
+    SET_WIFI_TOGGLE = 0,
+    SET_WIFI_SETUP,
+    SET_BT_TOGGLE,
+    SET_BT_SETUP,
+    SET_BACKLIGHT,
+    SET_CONTRAST,
+    SET_ROM_DL,
+    SET_COUNT,
+} settings_item_t;
 
 static QueueHandle_t s_key_q = NULL;
 static byok_app_entry_t s_apps[MAX_SD_APPS];
@@ -87,6 +94,10 @@ static int s_bt_sel = 0;
 
 // Settings state
 static int s_set_sel = 0;
+static int s_set_scroll = 0;
+static bool s_wifi_en = true;
+static bool s_bt_en = true;
+static screen_t s_contrast_ret_scr = SCR_MAIN;
 static uint8_t s_contrast_orig = BYOK_LCD_DEFAULT_CONTRAST;
 static uint8_t s_bias_orig = 1;
 
@@ -179,8 +190,7 @@ static void render_main(void) {
         }
     }
 
-    if (s_scroll > 0) byok_gfx_str_ui(234, 3, "^", false);
-    if (s_scroll + VISIBLE_ROWS < MENU_COUNT) byok_gfx_str_ui(234, 53, "v", false);
+    byok_gfx_scrollbar(236, 3, 57, MENU_COUNT, VISIBLE_ROWS, s_scroll);
 
     // Bottom-right pixel-art Wi-Fi, Bluetooth & Battery icons only (no bottom-left label)
     byok_gfx_draw_status_icons(BYOK_LCD_W - 4, 70,
@@ -224,8 +234,7 @@ static void render_apps(void) {
         byok_gfx_str_ui(tx, y, tag, false);
     }
 
-    if (s_app_scroll > 0) byok_gfx_str_ui(234, 14, "^", false);
-    if (s_app_scroll + vis < s_app_count) byok_gfx_str_ui(234, 54, "v", false);
+    byok_gfx_scrollbar(236, 14, 50, s_app_count, vis, s_app_scroll);
 
     draw_footer("EXEC:Launch   HOLD:Reflash   PWR:Back");
     byok_lcd_flush();
@@ -249,10 +258,11 @@ static void render_wifi(void) {
             if (idx == s_wifi_sel) draw_pointer(3, y);
             char rssi_s[16];
             snprintf(rssi_s, sizeof(rssi_s), "%ddB%s", s_aps[idx].rssi, s_aps[idx].secure ? "*" : "");
-            int rx = BYOK_LCD_W - byok_gfx_ui_width(rssi_s) - 6;
+            int rx = BYOK_LCD_W - byok_gfx_ui_width(rssi_s) - 8;
             byok_gfx_str_ui_max(9, y, s_aps[idx].ssid, rx - 4, false);
             byok_gfx_str_ui(rx, y, rssi_s, false);
         }
+        byok_gfx_scrollbar(236, 14, 50, s_ap_count, vis, s_wifi_scroll);
         draw_footer("EXEC:Join   LIGHT:Scan   PWR:Back");
     }
     byok_lcd_flush();
@@ -308,8 +318,9 @@ static void render_bt(void) {
         if (idx == 0) snprintf(line, sizeof(line), "Scan BLE Keyboards (5s)");
         else if (idx == 1) snprintf(line, sizeof(line), "Forget Saved Keyboard");
         else snprintf(line, sizeof(line), "Pair: %.32s", byok_ble_kb_scan_name(idx - 2));
-        byok_gfx_str_ui_max(9, y, line, BYOK_LCD_W - 4, false);
+        byok_gfx_str_ui_max(9, y, line, BYOK_LCD_W - 8, false);
     }
+    byok_gfx_scrollbar(236, 25, 38, total, 4, start);
     draw_footer("Pairing mode -> Scan -> EXEC   PWR:Back");
     byok_lcd_flush();
 }
@@ -318,22 +329,62 @@ static void render_settings(void) {
     byok_gfx_clear(true);
     draw_top_bar("SETTINGS");
 
-    const char *items[4];
-    char b0[40], b1[40];
-    snprintf(b0, sizeof(b0), "Contrast: 0x%02X (Bias %s)", byok_lcd_get_contrast(),
-             byok_lcd_bias_str(byok_lcd_get_bias()));
-    snprintf(b1, sizeof(b1), "Backlight: %d%%", byok_backlight_get());
-    items[0] = b0;
-    items[1] = b1;
-    items[2] = "ROM Download Mode";
-    items[3] = "Back";
+    const int vis = 5;
+    if (s_set_sel < s_set_scroll) s_set_scroll = s_set_sel;
+    if (s_set_sel >= s_set_scroll + vis) s_set_scroll = s_set_sel - vis + 1;
 
-    for (int i = 0; i < 4; i++) {
-        int y = 16 + i * 11;
-        if (i == s_set_sel) draw_pointer(3, y);
-        byok_gfx_str_ui_max(9, y, items[i], BYOK_LCD_W - 4, false);
+    for (int row = 0; row < vis; row++) {
+        int idx = s_set_scroll + row;
+        if (idx >= SET_COUNT) break;
+        int y = 14 + row * 10;
+        if (idx == s_set_sel) draw_pointer(3, y);
+
+        const char *label = "";
+        char tag[20] = "";
+        switch (idx) {
+            case SET_WIFI_TOGGLE:
+                label = "Wi-Fi";
+                snprintf(tag, sizeof(tag), "%s", s_wifi_en ? "ON" : "OFF");
+                break;
+            case SET_WIFI_SETUP: {
+                label = "Wi-Fi Setup";
+                char ssid[33] = "";
+                if (s_wifi_en && byok_wifi_is_connected() && byok_wifi_get_ssid(ssid, sizeof(ssid))) {
+                    snprintf(tag, sizeof(tag), "%.12s", ssid);
+                } else {
+                    snprintf(tag, sizeof(tag), "SCAN");
+                }
+                break;
+            }
+            case SET_BT_TOGGLE:
+                label = "Bluetooth";
+                snprintf(tag, sizeof(tag), "%s", s_bt_en ? "ON" : "OFF");
+                break;
+            case SET_BT_SETUP:
+                label = "Bluetooth Setup";
+                snprintf(tag, sizeof(tag), "%s",
+                         byok_ble_kb_is_connected() ? "CONN" : "PAIR");
+                break;
+            case SET_BACKLIGHT:
+                label = "Backlight";
+                snprintf(tag, sizeof(tag), "%d%%", byok_backlight_get());
+                break;
+            case SET_CONTRAST:
+                label = "LCD Contrast";
+                snprintf(tag, sizeof(tag), "0x%02X", byok_lcd_get_contrast());
+                break;
+            case SET_ROM_DL:
+                label = "ROM Download Mode";
+                snprintf(tag, sizeof(tag), "USB");
+                break;
+        }
+
+        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
+        byok_gfx_str_ui_max(9, y, label, tx - 5, false);
+        byok_gfx_str_ui(tx, y, tag, false);
     }
-    draw_footer("Hold LIGHT anywhere = Contrast");
+    byok_gfx_scrollbar(236, 14, 50, SET_COUNT, vis, s_set_scroll);
+    draw_footer("EXEC:Toggle / Open   PWR:Back");
     byok_lcd_flush();
 }
 
@@ -443,7 +494,7 @@ static void do_wifi_connect(const char *ssid, const char *pass) {
         byok_led_flash(0, 40, 0, 1000);
         byok_gfx_toast("WI-FI CONNECTED", ip, "Saved for SSH & SD apps!");
         vTaskDelay(pdMS_TO_TICKS(1500));
-        s_scr = SCR_MAIN;
+        s_scr = SCR_SETTINGS;
     } else {
         byok_led_flash(40, 0, 0, 1000);
         byok_gfx_toast("WI-FI FAILED", "Check password / 2.4GHz", "Press any key...");
@@ -481,7 +532,7 @@ static void handle_action_up(void) {
         int total = 2 + s_bt_count;
         s_bt_sel = (s_bt_sel + total - 1) % total;
     } else if (s_scr == SCR_SETTINGS) {
-        s_set_sel = (s_set_sel + 3) % 4;
+        s_set_sel = (s_set_sel + SET_COUNT - 1) % SET_COUNT;
     } else if (s_scr == SCR_CONTRAST) {
         int v = (int)byok_lcd_get_contrast() + 2;
         if (v > 0xC0) v = 0xC0;
@@ -503,7 +554,7 @@ static void handle_action_down(void) {
         int total = 2 + s_bt_count;
         s_bt_sel = (s_bt_sel + 1) % total;
     } else if (s_scr == SCR_SETTINGS) {
-        s_set_sel = (s_set_sel + 1) % 4;
+        s_set_sel = (s_set_sel + 1) % SET_COUNT;
     } else if (s_scr == SCR_CONTRAST) {
         int v = (int)byok_lcd_get_contrast() - 2;
         if (v < 0x10) v = 0x10;
@@ -533,26 +584,12 @@ static void handle_action_exec(bool long_press) {
                     vTaskDelay(pdMS_TO_TICKS(1500));
                 }
                 break;
-            case MENU_WIFI:
-                s_scr = SCR_WIFI;
-                byok_gfx_toast("WI-FI", "Scanning 2.4GHz APs...", "");
-                byok_ble_kb_set_wifi_priority(true);
-                s_ap_count = byok_wifi_scan(s_aps, 16);
-                byok_ble_kb_set_wifi_priority(false);
-                s_wifi_sel = 0;
-                s_wifi_scroll = 0;
-                break;
-            case MENU_BT:
-                s_scr = SCR_BT;
-                s_bt_sel = 0;
-                break;
             case MENU_SETTINGS:
                 s_scr = SCR_SETTINGS;
-                s_set_sel = 0;
                 break;
             case MENU_SYSINFO:
                 update_battery_cache(true);
-    ESP_LOGI(TAG, "Battery: %dmV (%d%%, chg=%d)", byok_power_battery_mv(), s_batt_pct, (int)s_chg);
+                ESP_LOGI(TAG, "Battery: %dmV (%d%%, chg=%d)", byok_power_battery_mv(), s_batt_pct, (int)s_chg);
                 s_scr = SCR_SYSINFO;
                 break;
             case MENU_POWEROFF:
@@ -604,25 +641,85 @@ static void handle_action_exec(bool long_press) {
             vTaskDelay(pdMS_TO_TICKS(1500));
         }
     } else if (s_scr == SCR_SETTINGS) {
-        if (s_set_sel == 0) {
-            s_contrast_orig = byok_lcd_get_contrast();
-            s_bias_orig = byok_lcd_get_bias();
-            s_scr = SCR_CONTRAST;
-        } else if (s_set_sel == 1) {
-            byok_backlight_cycle();
-            byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
-        } else if (s_set_sel == 2) {
-            byok_gfx_toast("BOOTLOADER", "Rebooting to ROM flash", "Connect esptool now!");
-            vTaskDelay(pdMS_TO_TICKS(500));
-            byok_enter_download_mode();
-        } else {
-            s_scr = SCR_MAIN;
+        switch (s_set_sel) {
+            case SET_WIFI_TOGGLE:
+                if (s_wifi_en) {
+                    byok_gfx_toast("WI-FI", "Turning Wi-Fi OFF...", "");
+                    web_files_stop();
+                    byok_wifi_deinit();
+                    s_wifi_en = false;
+                    byok_settings_save_wifi_enabled(false);
+                } else {
+                    s_wifi_en = true;
+                    byok_settings_save_wifi_enabled(true);
+                    byok_gfx_toast("WI-FI", "Turning Wi-Fi ON...", "Connecting saved AP...");
+                    byok_wifi_cred_t dummy[1];
+                    if (byok_wifi_load_creds(dummy, 1) > 0 && strcmp(dummy[0].ssid, "YOUR_WIFI_SSID") != 0) {
+                        byok_ble_kb_set_wifi_priority(true);
+                        byok_wifi_autoconnect(6000, NULL, 0);
+                        byok_ble_kb_set_wifi_priority(false);
+                    } else {
+                        byok_wifi_init();
+                    }
+                }
+                break;
+            case SET_WIFI_SETUP:
+                if (!s_wifi_en) {
+                    s_wifi_en = true;
+                    byok_settings_save_wifi_enabled(true);
+                }
+                s_scr = SCR_WIFI;
+                byok_gfx_toast("WI-FI", "Scanning 2.4GHz APs...", "");
+                byok_ble_kb_set_wifi_priority(true);
+                s_ap_count = byok_wifi_scan(s_aps, 16);
+                byok_ble_kb_set_wifi_priority(false);
+                s_wifi_sel = 0;
+                s_wifi_scroll = 0;
+                break;
+            case SET_BT_TOGGLE:
+                if (s_bt_en) {
+                    byok_gfx_toast("BLUETOOTH", "Turning Bluetooth OFF...", "");
+                    byok_ble_kb_disable();
+                    s_bt_en = false;
+                    byok_settings_save_bt_enabled(false);
+                } else {
+                    byok_gfx_toast("BLUETOOTH", "Turning Bluetooth ON...", "Reconnecting keyboard...");
+                    s_bt_en = true;
+                    byok_settings_save_bt_enabled(true);
+                    byok_ble_kb_enable(s_key_q);
+                }
+                break;
+            case SET_BT_SETUP:
+                if (!s_bt_en) {
+                    byok_gfx_toast("BLUETOOTH", "Enabling Bluetooth...", "");
+                    s_bt_en = true;
+                    byok_settings_save_bt_enabled(true);
+                    byok_ble_kb_enable(s_key_q);
+                }
+                s_scr = SCR_BT;
+                s_bt_sel = 0;
+                break;
+            case SET_BACKLIGHT:
+                byok_backlight_cycle();
+                byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
+                break;
+            case SET_CONTRAST:
+                s_contrast_orig = byok_lcd_get_contrast();
+                s_bias_orig = byok_lcd_get_bias();
+                s_contrast_ret_scr = SCR_SETTINGS;
+                s_scr = SCR_CONTRAST;
+                break;
+            case SET_ROM_DL:
+                byok_gfx_toast("BOOTLOADER", "Rebooting to ROM flash", "Connect esptool now!");
+                vTaskDelay(pdMS_TO_TICKS(500));
+                byok_enter_download_mode();
+                break;
         }
     } else if (s_scr == SCR_CONTRAST) {
         byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
         byok_settings_save_bias(byok_lcd_get_bias());
         byok_led_flash(0, 40, 0, 400);
-        s_scr = SCR_MAIN;
+        s_scr = s_contrast_ret_scr;
     } else if (s_scr == SCR_SYSINFO) {
         s_scr = SCR_MAIN;
     } else if (s_scr == SCR_DISK) {
@@ -636,9 +733,11 @@ static void handle_back(void) {
     } else if (s_scr == SCR_CONTRAST) {
         byok_lcd_set_contrast(s_contrast_orig);
         byok_lcd_set_bias(s_bias_orig);
-        s_scr = SCR_MAIN;
+        s_scr = s_contrast_ret_scr;
     } else if (s_scr == SCR_WIFI_PASS) {
         s_scr = SCR_WIFI;
+    } else if (s_scr == SCR_WIFI || s_scr == SCR_BT) {
+        s_scr = SCR_SETTINGS;
     } else if (s_scr != SCR_MAIN) {
         s_scr = SCR_MAIN;
     } else {
@@ -662,18 +761,20 @@ static void boot_bg_init_task(void *arg) {
     refresh_apps();
     s_boot_sd_done = true;
 
-    // 2. Initialize BLE controller FIRST (idle) so Wi-Fi starts with software coexist=1!
-    bool ble_ok = (byok_ble_kb_init(s_key_q) == ESP_OK);
+    // 2. Initialize BLE controller FIRST (idle) if enabled so Wi-Fi starts with software coexist=1!
+    bool ble_ok = s_bt_en && (byok_ble_kb_init(s_key_q) == ESP_OK);
 
-    // 3. Connect saved Wi-Fi while Dino animation plays & BLE is idle
-    byok_wifi_cred_t dummy[1];
-    if (byok_wifi_load_creds(dummy, 1) > 0 && strcmp(dummy[0].ssid, "YOUR_WIFI_SSID") != 0) {
-        byok_wifi_autoconnect(6000, NULL, 0);
-        s_boot_net_dirty = true;
+    // 3. Connect saved Wi-Fi while Dino animation plays & BLE is idle (only if Wi-Fi enabled)
+    if (s_wifi_en) {
+        byok_wifi_cred_t dummy[1];
+        if (byok_wifi_load_creds(dummy, 1) > 0 && strcmp(dummy[0].ssid, "YOUR_WIFI_SSID") != 0) {
+            byok_wifi_autoconnect(6000, NULL, 0);
+            s_boot_net_dirty = true;
+        }
     }
 
     // 4. Now auto-reconnect bonded BLE keyboard cleanly under active coexist=1
-    if (ble_ok) {
+    if (ble_ok && s_bt_en) {
         byok_ble_kb_autoreconnect();
     }
     s_boot_net_dirty = true;
@@ -693,6 +794,8 @@ void app_main(void) {
     int bl = 50;
     uint8_t ct = BYOK_LCD_DEFAULT_CONTRAST;
     byok_settings_load(&bl, &ct);
+    s_wifi_en = byok_settings_load_wifi_enabled();
+    s_bt_en = byok_settings_load_bt_enabled();
     byok_backlight_set(bl);
 
     byok_led_init();
@@ -739,8 +842,9 @@ void app_main(void) {
                 web_files_stop();
                 byok_power_off();
             } else if (bev.id == BYOK_BTN_LIGHT && bev.kind == BYOK_BTN_EVT_LONG) {
-                if (s_scr != SCR_DISK) {
+                if (s_scr != SCR_DISK && s_scr != SCR_CONTRAST) {
                     if (s_scr == SCR_FILES) file_mgr_close();
+                    s_contrast_ret_scr = (s_scr == SCR_FILES) ? SCR_MAIN : s_scr;
                     s_contrast_orig = byok_lcd_get_contrast();
                     s_bias_orig = byok_lcd_get_bias();
                     s_scr = SCR_CONTRAST;

@@ -421,6 +421,23 @@ void byok_gfx_progress(int x, int y, int w, int h, int pct) {
     }
 }
 
+void byok_gfx_scrollbar(int x, int y, int h, int total, int visible, int scroll) {
+    if (total <= visible || visible <= 0 || h < 8) return;
+    // Subtle 1px dotted vertical track at x+1
+    for (int py = y; py < y + h; py += 2) {
+        byok_gfx_pixel(x + 1, py, true);
+    }
+    // Solid 3px proportional thumb at x..x+2
+    int thumb_h = (h * visible) / total;
+    if (thumb_h < 6) thumb_h = 6;
+    if (thumb_h > h - 2) thumb_h = h - 2;
+    int max_scroll = total - visible;
+    if (scroll < 0) scroll = 0;
+    if (scroll > max_scroll) scroll = max_scroll;
+    int thumb_y = y + ((h - thumb_h) * scroll + max_scroll / 2) / max_scroll;
+    byok_gfx_fill_rect(x, thumb_y, 3, thumb_h, true);
+}
+
 void byok_gfx_toast(const char *title, const char *line1, const char *line2) {
     byok_gfx_fill_rect(12, 14, 216, 52, false);
     byok_gfx_rect(12, 14, 216, 52, true);
