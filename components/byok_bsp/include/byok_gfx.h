@@ -11,6 +11,11 @@ void byok_gfx_vline(int x, int y, int h, bool ink);
 void byok_gfx_rect(int x, int y, int w, int h, bool ink);
 void byok_gfx_fill_rect(int x, int y, int w, int h, bool ink);
 void byok_gfx_invert_rect(int x, int y, int w, int h);
+void byok_gfx_round_rect(int x, int y, int w, int h, int r, bool ink);
+void byok_gfx_fill_round_rect(int x, int y, int w, int h, int r, bool ink);
+void byok_gfx_invert_round_rect_clip(int x, int y, int w, int h, int r,
+                                     int cx0, int cy0, int cx1, int cy1);
+void byok_gfx_invert_round_rect(int x, int y, int w, int h, int r);
 
 // Crisp 4x6 compact font (60 cols x 13 rows on 240x80!)
 void byok_gfx_char4x6(int x, int y, char c, bool invert);
@@ -35,6 +40,8 @@ void byok_gfx_str7x12_n(int x, int y, const char *s, int max_chars, bool invert)
 int  byok_gfx_ui_width(const char *s);
 int  byok_gfx_str_ui(int x, int y, const char *s, bool invert);
 int  byok_gfx_str_ui_max(int x, int y, const char *s, int max_x, bool invert);
+int  byok_gfx_str_ui_clip(int x, int y, const char *s,
+                          int cx0, int cy0, int cx1, int cy1, bool invert);
 
 // Pixel-art status icons (7px tall, aligned with 6x8 glcdfont)
 void byok_gfx_icon_wifi(int x, int y, bool connected);
@@ -47,4 +54,5 @@ void byok_gfx_statusbar(const char *left, const char *right);
 void byok_gfx_statusbar_icons(const char *left, bool wifi, bool bt, int batt_pct, bool charging);
 void byok_gfx_progress(int x, int y, int w, int h, int pct);
 void byok_gfx_scrollbar(int x, int y, int h, int total, int visible, int scroll);
+void byok_gfx_scrollbar_f(int x, int y, int h, float total, float visible, float scroll_pos);
 void byok_gfx_toast(const char *title, const char *line1, const char *line2);

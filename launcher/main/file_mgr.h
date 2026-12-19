@@ -6,6 +6,7 @@
 
 void file_mgr_open(void);
 void file_mgr_close(void); // Frees PSRAM editor buffer if open (keeps web_files running if BG enabled)
+bool file_mgr_anim_step(float dt);
 void file_mgr_render(bool wifi, bool bt, int batt_pct, bool charging);
 
 // Returns true to stay in File Manager, false to return to TomatOS Main Menu.

@@ -1,6 +1,7 @@
 // TomatOS On-Device SD File Manager + 48x9 Text Viewer/Editor + Wireless Web/WebDAV UI
 
 #include "file_mgr.h"
+#include "ui_anim.h"
 #include "web_files.h"
 
 #include <ctype.h>
@@ -49,6 +50,8 @@ static int        s_count = 0;
 static int        s_sel = 0;
 static int        s_scroll = 0;
 static int        s_act_sel = 0;
+static ui_list_anim_t s_fm_anim = {0};
+static ui_list_anim_t s_act_anim = {0};
 
 // Name input (New File / New Folder)
 static bool       s_name_is_dir = false;
@@ -343,6 +346,53 @@ static void fmt_size(uint32_t sz, char *out, size_t len) {
     else snprintf(out, len, "%luB", (unsigned long)sz);
 }
 
+static void fm_format_entry(int idx, char *disp, size_t disp_sz, char *tag, size_t tag_sz) {
+    const fm_entry_t *e = &s_entries[idx];
+    if (e->is_special && e->special_id == 1) {
+        snprintf(disp, disp_sz, "%s", e->name);
+        snprintf(tag, tag_sz, web_files_is_running() ? "ON" : "OFF");
+    } else if (e->is_special && e->special_id == 2) {
+        snprintf(disp, disp_sz, "..");
+        snprintf(tag, tag_sz, "UP");
+    } else if (e->is_dir) {
+        snprintf(disp, disp_sz, "%.78s/", e->name);
+        snprintf(tag, tag_sz, "DIR");
+    } else {
+        snprintf(disp, disp_sz, "%.79s", e->name);
+        fmt_size(e->size, tag, tag_sz);
+    }
+}
+
+static void fm_sync_targets(void) {
+    if (s_mode == FM_BROWSE && s_count > 0) {
+        if (s_sel < s_scroll) s_scroll = s_sel;
+        if (s_sel >= s_scroll + FM_VIS_ROWS) s_scroll = s_sel - FM_VIS_ROWS + 1;
+        char disp[88], tag[16];
+        fm_format_entry(s_sel, disp, sizeof(disp), tag, sizeof(tag));
+        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
+        int max_pw = (tx - 5) - 4;
+        int pw = byok_gfx_ui_width(disp) + 9;
+        if (pw > max_pw) pw = max_pw;
+        if (pw < 18) pw = 18;
+        float ty = 14.0f + (float)((s_sel - s_scroll) * 10) - 2.0f;
+        ui_list_anim_target(&s_fm_anim, ty, (float)pw, (float)(s_scroll * 10));
+    } else if (s_mode == FM_ACTION) {
+        static const char *ACTS[5] = {
+            "Open / Edit", "New File", "New Folder", "Delete Selected", "Wi-Fi Share (Web/DAV)",
+        };
+        int pw = byok_gfx_ui_width(ACTS[s_act_sel]) + 9;
+        float ty = 14.0f + (float)(s_act_sel * 10) - 2.0f;
+        ui_list_anim_target(&s_act_anim, ty, (float)pw, 0.0f);
+    }
+}
+
+bool file_mgr_anim_step(float dt) {
+    fm_sync_targets();
+    if (s_mode == FM_BROWSE) return ui_list_anim_step(&s_fm_anim, dt);
+    if (s_mode == FM_ACTION) return ui_list_anim_step(&s_act_anim, dt);
+    return false;
+}
+
 static void render_browse(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
     char hdr[40];
@@ -358,38 +408,32 @@ static void render_browse(bool wifi, bool bt, int batt_pct, bool charging) {
         return;
     }
 
-    if (s_sel < s_scroll) s_scroll = s_sel;
-    if (s_sel >= s_scroll + FM_VIS_ROWS) s_scroll = s_sel - FM_VIS_ROWS + 1;
+    fm_sync_targets();
+    int sx = ui_roundi(s_fm_anim.slide_x.val);
+    int sy_px = ui_roundi(s_fm_anim.scroll_y.val);
+    const int clip_y0 = 11, clip_y1 = 67;
 
-    for (int row = 0; row < FM_VIS_ROWS; row++) {
-        int idx = s_scroll + row;
-        if (idx >= s_count) break;
-        int y = 14 + row * 10;
-        if (idx == s_sel) draw_ptr(3, y);
+    for (int idx = 0; idx < s_count; idx++) {
+        int y = 14 + idx * 10 - sy_px;
+        if (y + 8 < clip_y0 || y > clip_y1) continue;
 
-        const fm_entry_t *e = &s_entries[idx];
-        char tag[16] = "";
-        char disp[88];
-        if (e->is_special && e->special_id == 1) {
-            snprintf(disp, sizeof(disp), "%s", e->name);
-            snprintf(tag, sizeof(tag), web_files_is_running() ? "ON" : "OFF");
-        } else if (e->is_special && e->special_id == 2) {
-            snprintf(disp, sizeof(disp), "..");
-            snprintf(tag, sizeof(tag), "UP");
-        } else if (e->is_dir) {
-            snprintf(disp, sizeof(disp), "%.78s/", e->name);
-            snprintf(tag, sizeof(tag), "DIR");
-        } else {
-            snprintf(disp, sizeof(disp), "%.79s", e->name);
-            fmt_size(e->size, tag, sizeof(tag));
-        }
+        char tag[16] = "", disp[88] = "";
+        fm_format_entry(idx, disp, sizeof(disp), tag, sizeof(tag));
 
         int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-        byok_gfx_str_ui_max(9, y, disp, tx - 5, false);
-        byok_gfx_str_ui(tx, y, tag, false);
+        byok_gfx_str_ui_clip(8 + sx, y, disp, 4, clip_y0, tx - 5, clip_y1, false);
+        byok_gfx_str_ui_clip(tx + sx, y, tag, tx - 2, clip_y0, 234, clip_y1, false);
     }
 
-    byok_gfx_scrollbar(236, 14, 50, s_count, FM_VIS_ROWS, s_scroll);
+    if (s_count > 0 && s_fm_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_fm_anim.cur_y.val),
+            ui_roundi(s_fm_anim.cur_w.val), 9, 2,
+            0, clip_y0, 234, clip_y1);
+    }
+
+    byok_gfx_scrollbar_f(236, 13, 52, (float)s_count, (float)FM_VIS_ROWS,
+                         s_fm_anim.scroll_y.val / 10.0f);
 
     draw_footer("EXEC:Open   HOLD/Tab:Menu   PWR:Back");
     byok_lcd_flush();
@@ -411,10 +455,17 @@ static void render_action(bool wifi, bool bt, int batt_pct, bool charging) {
         snprintf(hdr, sizeof(hdr), "FILE MENU");
     }
     byok_gfx_statusbar_icons(hdr, wifi, bt, batt_pct, charging);
+    fm_sync_targets();
+    int sx = ui_roundi(s_act_anim.slide_x.val);
     for (int i = 0; i < 5; i++) {
         int y = 14 + i * 10;
-        if (i == s_act_sel) draw_ptr(3, y);
-        byok_gfx_str_ui(9, y, ACTS[i], false);
+        byok_gfx_str_ui_clip(8 + sx, y, ACTS[i], 4, 11, 234, 67, false);
+    }
+    if (s_act_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_act_anim.cur_y.val),
+            ui_roundi(s_act_anim.cur_w.val), 9, 2,
+            0, 11, 234, 67);
     }
     draw_footer("EXEC:Select   PWR:Cancel");
     byok_lcd_flush();
@@ -540,7 +591,7 @@ static void render_server(bool wifi, bool bt, int batt_pct, bool charging) {
 
     if (!wifi) {
         byok_gfx_str_ui(6, 22, "Wi-Fi is offline!", false);
-        byok_gfx_str_ui(6, 36, "Connect in [Wi-Fi Setup] first.", false);
+        byok_gfx_str_ui(6, 36, "Enable in Settings -> Wi-Fi Setup.", false);
         draw_footer("EXEC:Retry Wi-Fi   PWR:Back");
     } else {
         char ip[24] = "0.0.0.0", last[64] = "";
@@ -567,6 +618,8 @@ void file_mgr_open(void) {
     s_mode = FM_BROWSE;
     s_sel = s_scroll = 0;
     reload_dir();
+    ui_list_anim_enter(&s_fm_anim, 34.0f);
+    fm_sync_targets();
 }
 
 void file_mgr_close(void) {

@@ -3,6 +3,8 @@
 #include "font7x12_bold.h"
 #include "font_ui5.h"
 #include "glcdfont_5x7.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -52,6 +54,72 @@ void byok_gfx_invert_rect(int x, int y, int w, int h) {
             fb[py * BYOK_LCD_STRIDE + (px >> 3)] ^= (uint8_t)(0x80u >> (px & 7));
         }
     }
+}
+
+static inline int round_row_inset(int dy, int h, int r) {
+    if (r <= 0 || h < 3) return 0;
+    int dist = dy;
+    if (h - 1 - dy < dist) dist = h - 1 - dy;
+    if (r >= 2 && h >= 6) {
+        if (dist == 0) return 2;
+        if (dist == 1) return 1;
+        return 0;
+    }
+    return (dist == 0) ? 1 : 0;
+}
+
+void byok_gfx_round_rect(int x, int y, int w, int h, int r, bool ink) {
+    if (w <= 0 || h <= 0) return;
+    if (r <= 0 || w < 5 || h < 5) {
+        byok_gfx_rect(x, y, w, h, ink);
+        return;
+    }
+    int rad = (r >= 2 && w >= 6 && h >= 6) ? 2 : 1;
+    byok_gfx_hline(x + rad, y, w - 2 * rad, ink);
+    byok_gfx_hline(x + rad, y + h - 1, w - 2 * rad, ink);
+    byok_gfx_vline(x, y + rad, h - 2 * rad, ink);
+    byok_gfx_vline(x + w - 1, y + rad, h - 2 * rad, ink);
+    if (rad == 2) {
+        byok_gfx_pixel(x + 1, y + 1, ink);
+        byok_gfx_pixel(x + w - 2, y + 1, ink);
+        byok_gfx_pixel(x + 1, y + h - 2, ink);
+        byok_gfx_pixel(x + w - 2, y + h - 2, ink);
+    }
+}
+
+void byok_gfx_fill_round_rect(int x, int y, int w, int h, int r, bool ink) {
+    if (w <= 0 || h <= 0) return;
+    for (int dy = 0; dy < h; dy++) {
+        int ins = round_row_inset(dy, h, r);
+        int rw = w - 2 * ins;
+        if (rw > 0) byok_gfx_hline(x + ins, y + dy, rw, ink);
+    }
+}
+
+void byok_gfx_invert_round_rect_clip(int x, int y, int w, int h, int r,
+                                     int cx0, int cy0, int cx1, int cy1) {
+    if (w <= 0 || h <= 0) return;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > BYOK_LCD_W) cx1 = BYOK_LCD_W;
+    if (cy1 > BYOK_LCD_H) cy1 = BYOK_LCD_H;
+    uint8_t *fb = byok_lcd_framebuffer();
+    for (int dy = 0; dy < h; dy++) {
+        int py = y + dy;
+        if (py < cy0 || py >= cy1) continue;
+        int ins = round_row_inset(dy, h, r);
+        int x0 = x + ins;
+        int x1 = x + w - ins;
+        if (x0 < cx0) x0 = cx0;
+        if (x1 > cx1) x1 = cx1;
+        for (int px = x0; px < x1; px++) {
+            fb[py * BYOK_LCD_STRIDE + (px >> 3)] ^= (uint8_t)(0x80u >> (px & 7));
+        }
+    }
+}
+
+void byok_gfx_invert_round_rect(int x, int y, int w, int h, int r) {
+    byok_gfx_invert_round_rect_clip(x, y, w, h, r, 0, 0, BYOK_LCD_W, BYOK_LCD_H);
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +378,38 @@ int byok_gfx_str_ui(int x, int y, const char *s, bool invert) {
     return byok_gfx_str_ui_max(x, y, s, BYOK_LCD_W, invert);
 }
 
+int byok_gfx_str_ui_clip(int x, int y, const char *s,
+                         int cx0, int cy0, int cx1, int cy1, bool invert) {
+    if (!s) return x;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > BYOK_LCD_W) cx1 = BYOK_LCD_W;
+    if (cy1 > BYOK_LCD_H) cy1 = BYOK_LCD_H;
+    if (y >= cy1 || y + 6 <= cy0) return x;
+    while (*s) {
+        const ui5_glyph_t *g = ui5_lookup(*s++);
+        if (x >= cx1) break;
+        if (x + g->w > cx0) {
+            for (int r = 0; r < 6; r++) {
+                int py = y + r;
+                if (py < cy0 || py >= cy1) continue;
+                uint8_t bits = g->rows[r];
+                for (int c = 0; c < g->w; c++) {
+                    int px = x + c;
+                    if (px < cx0 || px >= cx1) continue;
+                    bool on = ((bits >> (g->w - 1 - c)) & 1) != 0;
+                    if (invert || on) byok_gfx_pixel(px, py, invert ? !on : true);
+                }
+                if (invert && (x + g->w) >= cx0 && (x + g->w) < cx1) {
+                    byok_gfx_pixel(x + g->w, py, true);
+                }
+            }
+        }
+        x += g->w + 1;
+    }
+    return x;
+}
+
 static void draw_bmp16(int x, int y, int w, int h, const uint16_t *rows) {
     for (int r = 0; r < h; r++) {
         uint16_t bits = rows[r];
@@ -421,29 +521,45 @@ void byok_gfx_progress(int x, int y, int w, int h, int pct) {
     }
 }
 
-void byok_gfx_scrollbar(int x, int y, int h, int total, int visible, int scroll) {
-    if (total <= visible || visible <= 0 || h < 8) return;
+void byok_gfx_scrollbar_f(int x, int y, int h, float total, float visible, float scroll_pos) {
+    if (total <= visible || visible <= 0.0f || h < 8) return;
     // Subtle 1px dotted vertical track at x+1
     for (int py = y; py < y + h; py += 2) {
         byok_gfx_pixel(x + 1, py, true);
     }
-    // Solid 3px proportional thumb at x..x+2
-    int thumb_h = (h * visible) / total;
+    // Solid 3px proportional thumb at x..x+2 with smooth sub-item positioning
+    int thumb_h = (int)((h * visible) / total + 0.5f);
     if (thumb_h < 6) thumb_h = 6;
     if (thumb_h > h - 2) thumb_h = h - 2;
-    int max_scroll = total - visible;
-    if (scroll < 0) scroll = 0;
-    if (scroll > max_scroll) scroll = max_scroll;
-    int thumb_y = y + ((h - thumb_h) * scroll + max_scroll / 2) / max_scroll;
-    byok_gfx_fill_rect(x, thumb_y, 3, thumb_h, true);
+    float max_scroll = total - visible;
+    if (scroll_pos < 0.0f) scroll_pos = 0.0f;
+    if (scroll_pos > max_scroll) scroll_pos = max_scroll;
+    int thumb_y = y + (int)(((float)(h - thumb_h) * scroll_pos) / max_scroll + 0.5f);
+    byok_gfx_fill_round_rect(x, thumb_y, 3, thumb_h, 1, true);
+}
+
+void byok_gfx_scrollbar(int x, int y, int h, int total, int visible, int scroll) {
+    byok_gfx_scrollbar_f(x, y, h, (float)total, (float)visible, (float)scroll);
 }
 
 void byok_gfx_toast(const char *title, const char *line1, const char *line2) {
-    byok_gfx_fill_rect(12, 14, 216, 52, false);
-    byok_gfx_rect(12, 14, 216, 52, true);
-    if (title) byok_gfx_str_ui_max(18, 19, title, 222, false);
-    byok_gfx_hline(16, 28, 208, true);
-    if (line1) byok_gfx_str_ui_max(18, 34, line1, 222, false);
-    if (line2) byok_gfx_str_ui_max(18, 46, line2, 222, false);
-    byok_lcd_flush();
+    // Elastic OLED_UI-style rounded popup expanding smoothly from screen center
+    static const int steps[3][2] = {{96, 22}, {172, 42}, {216, 52}};
+    for (int s = 0; s < 3; s++) {
+        int w = steps[s][0];
+        int h = steps[s][1];
+        int x = (BYOK_LCD_W - w) / 2;
+        int y = (BYOK_LCD_H - h) / 2;
+        // Clean 1px white halo + rounded black frame
+        byok_gfx_fill_round_rect(x - 1, y - 1, w + 2, h + 2, 2, false);
+        byok_gfx_round_rect(x, y, w, h, 2, true);
+        if (s == 2) {
+            if (title) byok_gfx_str_ui_max(x + 6, y + 5, title, x + w - 6, false);
+            byok_gfx_hline(x + 4, y + 14, w - 8, true);
+            if (line1) byok_gfx_str_ui_max(x + 6, y + 20, line1, x + w - 6, false);
+            if (line2) byok_gfx_str_ui_max(x + 6, y + 32, line2, x + w - 6, false);
+        }
+        byok_lcd_flush();
+        if (s < 2) vTaskDelay(pdMS_TO_TICKS(14));
+    }
 }

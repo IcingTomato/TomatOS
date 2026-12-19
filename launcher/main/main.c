@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "byok_bsp.h"
 #include "boot_dino.h"
+#include "ui_anim.h"
 #include "file_mgr.h"
 #include "web_files.h"
 #include "esp_log.h"
@@ -101,13 +102,137 @@ static screen_t s_contrast_ret_scr = SCR_MAIN;
 static uint8_t s_contrast_orig = BYOK_LCD_DEFAULT_CONTRAST;
 static uint8_t s_bias_orig = 1;
 
-static void draw_pointer(int x, int y) {
-    // Crisp 3x5 right-pointing triangle aligned with 5px/6px TomatOS UI font
-    static const uint8_t tri[5] = {0x4, 0x6, 0x7, 0x6, 0x4};
-    for (int r = 0; r < 5; r++) {
-        for (int c = 0; c < 3; c++) {
-            if ((tri[r] >> (2 - c)) & 1) byok_gfx_pixel(x + c, y + r, true);
+// OLED_UI-style smooth animation states
+static ui_list_anim_t s_main_anim = {0};
+static ui_list_anim_t s_apps_anim = {0};
+static ui_list_anim_t s_wifi_anim = {0};
+static ui_list_anim_t s_bt_anim   = {0};
+static ui_list_anim_t s_set_anim  = {0};
+static ui_ease_t      s_ct_bar_anim = {0};
+
+static int calc_pill_w(const char *label, int max_right_x) {
+    int pw = byok_gfx_ui_width(label) + 9;
+    int max_pw = max_right_x - 4;
+    if (pw > max_pw) pw = max_pw;
+    if (pw < 18) pw = 18;
+    return pw;
+}
+
+static void settings_item_info(int idx, const char **out_label, char *tag, size_t tag_sz) {
+    *out_label = "";
+    tag[0] = 0;
+    switch (idx) {
+        case SET_WIFI_TOGGLE:
+            *out_label = "Wi-Fi";
+            snprintf(tag, tag_sz, "%s", s_wifi_en ? "ON" : "OFF");
+            break;
+        case SET_WIFI_SETUP: {
+            *out_label = "Wi-Fi Setup";
+            char ssid[33] = "";
+            if (s_wifi_en && byok_wifi_is_connected() && byok_wifi_get_ssid(ssid, sizeof(ssid))) {
+                snprintf(tag, tag_sz, "%.12s", ssid);
+            } else {
+                snprintf(tag, tag_sz, "SCAN");
+            }
+            break;
         }
+        case SET_BT_TOGGLE:
+            *out_label = "Bluetooth";
+            snprintf(tag, tag_sz, "%s", s_bt_en ? "ON" : "OFF");
+            break;
+        case SET_BT_SETUP:
+            *out_label = "Bluetooth Setup";
+            snprintf(tag, tag_sz, "%s", byok_ble_kb_is_connected() ? "CONN" : "PAIR");
+            break;
+        case SET_BACKLIGHT:
+            *out_label = "Backlight";
+            snprintf(tag, tag_sz, "%d%%", byok_backlight_get());
+            break;
+        case SET_CONTRAST:
+            *out_label = "LCD Contrast";
+            snprintf(tag, tag_sz, "0x%02X", byok_lcd_get_contrast());
+            break;
+        case SET_ROM_DL:
+            *out_label = "ROM Download Mode";
+            snprintf(tag, tag_sz, "USB");
+            break;
+    }
+}
+
+static void sync_screen_targets(void) {
+    if (s_scr == SCR_MAIN) {
+        if (s_sel < s_scroll) s_scroll = s_sel;
+        if (s_sel >= s_scroll + VISIBLE_ROWS) s_scroll = s_sel - VISIBLE_ROWS + 1;
+        int max_rx = 228;
+        if (s_sel == MENU_FILES && web_files_is_running()) max_rx = BYOK_LCD_W - byok_gfx_ui_width("WEB") - 13;
+        int pw = calc_pill_w(MAIN_NAMES[s_sel], max_rx);
+        float ty = 4.0f + (float)((s_sel - s_scroll) * 10) - 2.0f;
+        ui_list_anim_target(&s_main_anim, ty, (float)pw, (float)(s_scroll * 10));
+    } else if (s_scr == SCR_APPS && s_app_count > 0) {
+        const int vis = 5;
+        if (s_app_sel < s_app_scroll) s_app_scroll = s_app_sel;
+        if (s_app_sel >= s_app_scroll + vis) s_app_scroll = s_app_sel - vis + 1;
+        const byok_app_entry_t *a = &s_apps[s_app_sel];
+        char tag[12] = "";
+        if (!a->valid_esp32s3) snprintf(tag, sizeof(tag), "BAD");
+        else if (a->is_cached_in_ota0) snprintf(tag, sizeof(tag), "FAST");
+        else snprintf(tag, sizeof(tag), "%luK", (unsigned long)(a->size_bytes / 1024));
+        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
+        int pw = calc_pill_w(a->name, tx - 5);
+        float ty = 14.0f + (float)((s_app_sel - s_app_scroll) * 10) - 2.0f;
+        ui_list_anim_target(&s_apps_anim, ty, (float)pw, (float)(s_app_scroll * 10));
+    } else if (s_scr == SCR_WIFI && s_ap_count > 0) {
+        const int vis = 5;
+        if (s_wifi_sel < s_wifi_scroll) s_wifi_scroll = s_wifi_sel;
+        if (s_wifi_sel >= s_wifi_scroll + vis) s_wifi_scroll = s_wifi_sel - vis + 1;
+        char rssi_s[16];
+        snprintf(rssi_s, sizeof(rssi_s), "%ddB%s", s_aps[s_wifi_sel].rssi, s_aps[s_wifi_sel].secure ? "*" : "");
+        int rx = BYOK_LCD_W - byok_gfx_ui_width(rssi_s) - 8;
+        int pw = calc_pill_w(s_aps[s_wifi_sel].ssid, rx - 4);
+        float ty = 14.0f + (float)((s_wifi_sel - s_wifi_scroll) * 10) - 2.0f;
+        ui_list_anim_target(&s_wifi_anim, ty, (float)pw, (float)(s_wifi_scroll * 10));
+    } else if (s_scr == SCR_BT) {
+        int total = 2 + s_bt_count;
+        if (s_bt_sel >= total) s_bt_sel = total - 1;
+        if (s_bt_sel < 0) s_bt_sel = 0;
+        int start = (s_bt_sel >= 4) ? (s_bt_sel - 3) : 0;
+        char line[48];
+        if (s_bt_sel == 0) snprintf(line, sizeof(line), "Scan BLE Keyboards (5s)");
+        else if (s_bt_sel == 1) snprintf(line, sizeof(line), "Forget Saved Keyboard");
+        else snprintf(line, sizeof(line), "Pair: %.32s", byok_ble_kb_scan_name(s_bt_sel - 2));
+        int pw = calc_pill_w(line, 232);
+        float ty = 25.0f + (float)((s_bt_sel - start) * 10) - 2.0f;
+        ui_list_anim_target(&s_bt_anim, ty, (float)pw, (float)(start * 10));
+    } else if (s_scr == SCR_SETTINGS) {
+        const int vis = 5;
+        if (s_set_sel < s_set_scroll) s_set_scroll = s_set_sel;
+        if (s_set_sel >= s_set_scroll + vis) s_set_scroll = s_set_sel - vis + 1;
+        const char *label = "";
+        char tag[20] = "";
+        settings_item_info(s_set_sel, &label, tag, sizeof(tag));
+        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
+        int pw = calc_pill_w(label, tx - 5);
+        float ty = 14.0f + (float)((s_set_sel - s_set_scroll) * 10) - 2.0f;
+        ui_list_anim_target(&s_set_anim, ty, (float)pw, (float)(s_set_scroll * 10));
+    } else if (s_scr == SCR_CONTRAST) {
+        int pct = ((int)(byok_lcd_get_contrast() - 0x10) * 100) / (0xC0 - 0x10);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        ui_ease_set(&s_ct_bar_anim, (float)pct);
+    }
+}
+
+static bool step_active_anim(float dt) {
+    sync_screen_targets();
+    switch (s_scr) {
+        case SCR_MAIN:     return ui_list_anim_step(&s_main_anim, dt);
+        case SCR_APPS:     return (s_app_count > 0) && ui_list_anim_step(&s_apps_anim, dt);
+        case SCR_FILES:    return file_mgr_anim_step(dt);
+        case SCR_WIFI:     return (s_ap_count > 0) && ui_list_anim_step(&s_wifi_anim, dt);
+        case SCR_BT:       return ui_list_anim_step(&s_bt_anim, dt);
+        case SCR_SETTINGS: return ui_list_anim_step(&s_set_anim, dt);
+        case SCR_CONTRAST: return ui_ease_step(&s_ct_bar_anim, dt, 22.0f);
+        default:           return false;
     }
 }
 
@@ -169,28 +294,37 @@ static void refresh_apps(void) {
 }
 
 static void render_main(void) {
-    // Ultra-clean minimalist main menu: 6 spacious rows + bottom-right status icons only
+    // Minimalist main menu with OLED_UI-style sliding inverted rounded pill
     byok_gfx_clear(true);
+    sync_screen_targets();
 
-    if (s_sel < s_scroll) s_scroll = s_sel;
-    if (s_sel >= s_scroll + VISIBLE_ROWS) s_scroll = s_sel - VISIBLE_ROWS + 1;
+    int sx = ui_roundi(s_main_anim.slide_x.val);
+    int sy_px = ui_roundi(s_main_anim.scroll_y.val);
+    const int clip_y0 = 0, clip_y1 = 66;
 
-    for (int row = 0; row < VISIBLE_ROWS; row++) {
-        int idx = s_scroll + row;
-        if (idx >= MENU_COUNT) break;
-        int y = 3 + row * 10;
-        if (idx == s_sel) draw_pointer(3, y);
+    for (int idx = 0; idx < MENU_COUNT; idx++) {
+        int y = 4 + idx * 10 - sy_px;
+        if (y + 8 < clip_y0 || y > clip_y1) continue;
 
         const char *tag = "";
         if (idx == MENU_FILES && web_files_is_running()) tag = "WEB";
-        byok_gfx_str_ui(9, y, MAIN_NAMES[idx], false);
+        int max_x = tag[0] ? (BYOK_LCD_W - byok_gfx_ui_width(tag) - 13) : 232;
+        byok_gfx_str_ui_clip(8 + sx, y, MAIN_NAMES[idx], 4, clip_y0, max_x, clip_y1, false);
         if (tag[0]) {
             int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-            byok_gfx_str_ui(tx, y, tag, false);
+            byok_gfx_str_ui_clip(tx + sx, y, tag, tx - 2, clip_y0, 234, clip_y1, false);
         }
     }
 
-    byok_gfx_scrollbar(236, 3, 57, MENU_COUNT, VISIBLE_ROWS, s_scroll);
+    if (s_main_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_main_anim.cur_y.val),
+            ui_roundi(s_main_anim.cur_w.val), 9, 2,
+            0, clip_y0, 234, clip_y1);
+    }
+
+    byok_gfx_scrollbar_f(236, 3, 57, (float)MENU_COUNT, (float)VISIBLE_ROWS,
+                         s_main_anim.scroll_y.val / 10.0f);
 
     // Bottom-right pixel-art Wi-Fi, Bluetooth & Battery icons only (no bottom-left label)
     byok_gfx_draw_status_icons(BYOK_LCD_W - 4, 70,
@@ -213,15 +347,15 @@ static void render_apps(void) {
         return;
     }
 
-    int vis = 5;
-    if (s_app_sel < s_app_scroll) s_app_scroll = s_app_sel;
-    if (s_app_sel >= s_app_scroll + vis) s_app_scroll = s_app_sel - vis + 1;
+    const int vis = 5;
+    sync_screen_targets();
+    int sx = ui_roundi(s_apps_anim.slide_x.val);
+    int sy_px = ui_roundi(s_apps_anim.scroll_y.val);
+    const int clip_y0 = 11, clip_y1 = 67;
 
-    for (int row = 0; row < vis; row++) {
-        int idx = s_app_scroll + row;
-        if (idx >= s_app_count) break;
-        int y = 14 + row * 10;
-        if (idx == s_app_sel) draw_pointer(3, y);
+    for (int idx = 0; idx < s_app_count; idx++) {
+        int y = 14 + idx * 10 - sy_px;
+        if (y + 8 < clip_y0 || y > clip_y1) continue;
 
         const byok_app_entry_t *a = &s_apps[idx];
         char tag[12] = "";
@@ -230,11 +364,19 @@ static void render_apps(void) {
         else snprintf(tag, sizeof(tag), "%luK", (unsigned long)(a->size_bytes / 1024));
 
         int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-        byok_gfx_str_ui_max(9, y, a->name, tx - 6, false);
-        byok_gfx_str_ui(tx, y, tag, false);
+        byok_gfx_str_ui_clip(8 + sx, y, a->name, 4, clip_y0, tx - 5, clip_y1, false);
+        byok_gfx_str_ui_clip(tx + sx, y, tag, tx - 2, clip_y0, 234, clip_y1, false);
     }
 
-    byok_gfx_scrollbar(236, 14, 50, s_app_count, vis, s_app_scroll);
+    if (s_apps_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_apps_anim.cur_y.val),
+            ui_roundi(s_apps_anim.cur_w.val), 9, 2,
+            0, clip_y0, 234, clip_y1);
+    }
+
+    byok_gfx_scrollbar_f(236, 13, 52, (float)s_app_count, (float)vis,
+                         s_apps_anim.scroll_y.val / 10.0f);
 
     draw_footer("EXEC:Launch   HOLD:Reflash   PWR:Back");
     byok_lcd_flush();
@@ -248,21 +390,29 @@ static void render_wifi(void) {
         byok_gfx_str_ui(8, 36, "Press EXEC to scan 2.4GHz Wi-Fi", false);
         draw_footer("Or edit /config/wifi.json in Disk Mode");
     } else {
-        int vis = 5;
-        if (s_wifi_sel < s_wifi_scroll) s_wifi_scroll = s_wifi_sel;
-        if (s_wifi_sel >= s_wifi_scroll + vis) s_wifi_scroll = s_wifi_sel - vis + 1;
-        for (int row = 0; row < vis; row++) {
-            int idx = s_wifi_scroll + row;
-            if (idx >= s_ap_count) break;
-            int y = 14 + row * 10;
-            if (idx == s_wifi_sel) draw_pointer(3, y);
+        const int vis = 5;
+        sync_screen_targets();
+        int sx = ui_roundi(s_wifi_anim.slide_x.val);
+        int sy_px = ui_roundi(s_wifi_anim.scroll_y.val);
+        const int clip_y0 = 11, clip_y1 = 67;
+
+        for (int idx = 0; idx < s_ap_count; idx++) {
+            int y = 14 + idx * 10 - sy_px;
+            if (y + 8 < clip_y0 || y > clip_y1) continue;
             char rssi_s[16];
             snprintf(rssi_s, sizeof(rssi_s), "%ddB%s", s_aps[idx].rssi, s_aps[idx].secure ? "*" : "");
             int rx = BYOK_LCD_W - byok_gfx_ui_width(rssi_s) - 8;
-            byok_gfx_str_ui_max(9, y, s_aps[idx].ssid, rx - 4, false);
-            byok_gfx_str_ui(rx, y, rssi_s, false);
+            byok_gfx_str_ui_clip(8 + sx, y, s_aps[idx].ssid, 4, clip_y0, rx - 4, clip_y1, false);
+            byok_gfx_str_ui_clip(rx + sx, y, rssi_s, rx - 2, clip_y0, 234, clip_y1, false);
         }
-        byok_gfx_scrollbar(236, 14, 50, s_ap_count, vis, s_wifi_scroll);
+        if (s_wifi_anim.inited) {
+            byok_gfx_invert_round_rect_clip(
+                4 + sx, ui_roundi(s_wifi_anim.cur_y.val),
+                ui_roundi(s_wifi_anim.cur_w.val), 9, 2,
+                0, clip_y0, 234, clip_y1);
+        }
+        byok_gfx_scrollbar_f(236, 13, 52, (float)s_ap_count, (float)vis,
+                             s_wifi_anim.scroll_y.val / 10.0f);
         draw_footer("EXEC:Join   LIGHT:Scan   PWR:Back");
     }
     byok_lcd_flush();
@@ -305,22 +455,27 @@ static void render_bt(void) {
     byok_gfx_str_ui_max(4, 14, cur, BYOK_LCD_W - 4, false);
 
     int total = 2 + s_bt_count;
-    if (s_bt_sel >= total) s_bt_sel = total - 1;
-    if (s_bt_sel < 0) s_bt_sel = 0;
+    sync_screen_targets();
+    int sx = ui_roundi(s_bt_anim.slide_x.val);
+    int sy_px = ui_roundi(s_bt_anim.scroll_y.val);
+    const int clip_y0 = 22, clip_y1 = 67;
 
-    int start = (s_bt_sel >= 4) ? (s_bt_sel - 3) : 0;
-    for (int row = 0; row < 4; row++) {
-        int idx = start + row;
-        if (idx >= total) break;
-        int y = 25 + row * 10;
-        if (idx == s_bt_sel) draw_pointer(3, y);
+    for (int idx = 0; idx < total; idx++) {
+        int y = 25 + idx * 10 - sy_px;
+        if (y + 8 < clip_y0 || y > clip_y1) continue;
         char line[48];
         if (idx == 0) snprintf(line, sizeof(line), "Scan BLE Keyboards (5s)");
         else if (idx == 1) snprintf(line, sizeof(line), "Forget Saved Keyboard");
         else snprintf(line, sizeof(line), "Pair: %.32s", byok_ble_kb_scan_name(idx - 2));
-        byok_gfx_str_ui_max(9, y, line, BYOK_LCD_W - 8, false);
+        byok_gfx_str_ui_clip(8 + sx, y, line, 4, clip_y0, 232, clip_y1, false);
     }
-    byok_gfx_scrollbar(236, 25, 38, total, 4, start);
+    if (s_bt_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_bt_anim.cur_y.val),
+            ui_roundi(s_bt_anim.cur_w.val), 9, 2,
+            0, clip_y0, 234, clip_y1);
+    }
+    byok_gfx_scrollbar_f(236, 24, 40, (float)total, 4.0f, s_bt_anim.scroll_y.val / 10.0f);
     draw_footer("Pairing mode -> Scan -> EXEC   PWR:Back");
     byok_lcd_flush();
 }
@@ -330,60 +485,30 @@ static void render_settings(void) {
     draw_top_bar("SETTINGS");
 
     const int vis = 5;
-    if (s_set_sel < s_set_scroll) s_set_scroll = s_set_sel;
-    if (s_set_sel >= s_set_scroll + vis) s_set_scroll = s_set_sel - vis + 1;
+    sync_screen_targets();
+    int sx = ui_roundi(s_set_anim.slide_x.val);
+    int sy_px = ui_roundi(s_set_anim.scroll_y.val);
+    const int clip_y0 = 11, clip_y1 = 67;
 
-    for (int row = 0; row < vis; row++) {
-        int idx = s_set_scroll + row;
-        if (idx >= SET_COUNT) break;
-        int y = 14 + row * 10;
-        if (idx == s_set_sel) draw_pointer(3, y);
+    for (int idx = 0; idx < SET_COUNT; idx++) {
+        int y = 14 + idx * 10 - sy_px;
+        if (y + 8 < clip_y0 || y > clip_y1) continue;
 
         const char *label = "";
         char tag[20] = "";
-        switch (idx) {
-            case SET_WIFI_TOGGLE:
-                label = "Wi-Fi";
-                snprintf(tag, sizeof(tag), "%s", s_wifi_en ? "ON" : "OFF");
-                break;
-            case SET_WIFI_SETUP: {
-                label = "Wi-Fi Setup";
-                char ssid[33] = "";
-                if (s_wifi_en && byok_wifi_is_connected() && byok_wifi_get_ssid(ssid, sizeof(ssid))) {
-                    snprintf(tag, sizeof(tag), "%.12s", ssid);
-                } else {
-                    snprintf(tag, sizeof(tag), "SCAN");
-                }
-                break;
-            }
-            case SET_BT_TOGGLE:
-                label = "Bluetooth";
-                snprintf(tag, sizeof(tag), "%s", s_bt_en ? "ON" : "OFF");
-                break;
-            case SET_BT_SETUP:
-                label = "Bluetooth Setup";
-                snprintf(tag, sizeof(tag), "%s",
-                         byok_ble_kb_is_connected() ? "CONN" : "PAIR");
-                break;
-            case SET_BACKLIGHT:
-                label = "Backlight";
-                snprintf(tag, sizeof(tag), "%d%%", byok_backlight_get());
-                break;
-            case SET_CONTRAST:
-                label = "LCD Contrast";
-                snprintf(tag, sizeof(tag), "0x%02X", byok_lcd_get_contrast());
-                break;
-            case SET_ROM_DL:
-                label = "ROM Download Mode";
-                snprintf(tag, sizeof(tag), "USB");
-                break;
-        }
-
+        settings_item_info(idx, &label, tag, sizeof(tag));
         int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-        byok_gfx_str_ui_max(9, y, label, tx - 5, false);
-        byok_gfx_str_ui(tx, y, tag, false);
+        byok_gfx_str_ui_clip(8 + sx, y, label, 4, clip_y0, tx - 5, clip_y1, false);
+        byok_gfx_str_ui_clip(tx + sx, y, tag, tx - 2, clip_y0, 234, clip_y1, false);
     }
-    byok_gfx_scrollbar(236, 14, 50, SET_COUNT, vis, s_set_scroll);
+    if (s_set_anim.inited) {
+        byok_gfx_invert_round_rect_clip(
+            4 + sx, ui_roundi(s_set_anim.cur_y.val),
+            ui_roundi(s_set_anim.cur_w.val), 9, 2,
+            0, clip_y0, 234, clip_y1);
+    }
+    byok_gfx_scrollbar_f(236, 13, 52, (float)SET_COUNT, (float)vis,
+                         s_set_anim.scroll_y.val / 10.0f);
     draw_footer("EXEC:Toggle / Open   PWR:Back");
     byok_lcd_flush();
 }
@@ -391,18 +516,20 @@ static void render_settings(void) {
 static void render_contrast(void) {
     uint8_t c = byok_lcd_get_contrast();
     uint8_t br = byok_lcd_get_bias();
-    int pct = ((int)(c - 0x10) * 100) / (0xC0 - 0x10);
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
+    int disp_pct = ui_roundi(s_ct_bar_anim.val);
+    if (disp_pct < 0) disp_pct = 0;
+    if (disp_pct > 100) disp_pct = 100;
     byok_gfx_clear(true);
     char hdr[24];
     snprintf(hdr, sizeof(hdr), "0x%02X  Bias %s", c, byok_lcd_bias_str(br));
     byok_gfx_statusbar("CONTRAST", hdr);
 
     byok_gfx_str_ui(6, 17, "TomatOS Crisp Text 0123456789", false);
-    // Solid black ink swatch + contrast bar
-    byok_gfx_fill_rect(6, 29, 32, 10, true);
-    byok_gfx_progress(44, 29, 190, 10, pct);
+    // Solid black rounded swatch + smooth animated rounded contrast bar
+    byok_gfx_fill_round_rect(6, 29, 32, 10, 2, true);
+    byok_gfx_round_rect(44, 29, 190, 10, 2, true);
+    int fw = (186 * disp_pct) / 100;
+    if (fw > 0) byok_gfx_fill_round_rect(46, 31, fw, 6, 1, true);
     byok_gfx_str_ui(6, 48, "UP:+Dark   DN:-Light   LIGHT:Bias", false);
     draw_footer("EXEC:Save   PWR:Cancel");
     byok_lcd_flush();
@@ -568,6 +695,7 @@ static void handle_action_exec(bool long_press) {
             case MENU_APPS:
                 refresh_apps();
                 s_scr = SCR_APPS;
+                ui_list_anim_enter(&s_apps_anim, 34.0f);
                 break;
             case MENU_FILES:
                 file_mgr_open();
@@ -586,6 +714,7 @@ static void handle_action_exec(bool long_press) {
                 break;
             case MENU_SETTINGS:
                 s_scr = SCR_SETTINGS;
+                ui_list_anim_enter(&s_set_anim, 34.0f);
                 break;
             case MENU_SYSINFO:
                 update_battery_cache(true);
@@ -675,6 +804,7 @@ static void handle_action_exec(bool long_press) {
                 byok_ble_kb_set_wifi_priority(false);
                 s_wifi_sel = 0;
                 s_wifi_scroll = 0;
+                ui_list_anim_enter(&s_wifi_anim, 34.0f);
                 break;
             case SET_BT_TOGGLE:
                 if (s_bt_en) {
@@ -698,6 +828,7 @@ static void handle_action_exec(bool long_press) {
                 }
                 s_scr = SCR_BT;
                 s_bt_sel = 0;
+                ui_list_anim_enter(&s_bt_anim, 34.0f);
                 break;
             case SET_BACKLIGHT:
                 byok_backlight_cycle();
@@ -707,6 +838,7 @@ static void handle_action_exec(bool long_press) {
                 s_contrast_orig = byok_lcd_get_contrast();
                 s_bias_orig = byok_lcd_get_bias();
                 s_contrast_ret_scr = SCR_SETTINGS;
+                ui_ease_snap(&s_ct_bar_anim, (float)(((int)(s_contrast_orig - 0x10) * 100) / (0xC0 - 0x10)));
                 s_scr = SCR_CONTRAST;
                 break;
             case SET_ROM_DL:
@@ -738,8 +870,10 @@ static void handle_back(void) {
         s_scr = SCR_WIFI;
     } else if (s_scr == SCR_WIFI || s_scr == SCR_BT) {
         s_scr = SCR_SETTINGS;
+        ui_list_anim_enter(&s_set_anim, -34.0f);
     } else if (s_scr != SCR_MAIN) {
         s_scr = SCR_MAIN;
+        ui_list_anim_enter(&s_main_anim, -34.0f);
     } else {
         refresh_apps();
         byok_led_flash(0, 28, 28, 300);
@@ -820,9 +954,13 @@ void app_main(void) {
 
     update_battery_cache(true);
     ESP_LOGI(TAG, "Battery: %dmV (%d%%, chg=%d)", byok_power_battery_mv(), s_batt_pct, (int)s_chg);
+    ui_list_anim_enter(&s_main_anim, 28.0f);
+    sync_screen_targets();
     render_current();
 
     int64_t last_refresh_ms = esp_timer_get_time() / 1000LL;
+    int64_t last_frame_us = esp_timer_get_time();
+    bool anim_active = true;
     for (;;) {
         bool dirty = false;
         if (s_boot_net_dirty) {
@@ -836,6 +974,7 @@ void app_main(void) {
             if (bev.kind == BYOK_BTN_EVT_COMBO_LAUNCHER) {
                 if (s_scr == SCR_FILES) file_mgr_close();
                 s_scr = SCR_MAIN;
+                ui_list_anim_enter(&s_main_anim, -28.0f);
                 refresh_apps();
                 dirty = true;
             } else if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_LONG) {
@@ -847,6 +986,7 @@ void app_main(void) {
                     s_contrast_ret_scr = (s_scr == SCR_FILES) ? SCR_MAIN : s_scr;
                     s_contrast_orig = byok_lcd_get_contrast();
                     s_bias_orig = byok_lcd_get_bias();
+                    ui_ease_snap(&s_ct_bar_anim, (float)(((int)(s_contrast_orig - 0x10) * 100) / (0xC0 - 0x10)));
                     s_scr = SCR_CONTRAST;
                     dirty = true;
                 }
@@ -855,6 +995,7 @@ void app_main(void) {
                     file_mgr_close();
                     refresh_apps();
                     s_scr = SCR_MAIN;
+                    ui_list_anim_enter(&s_main_anim, -34.0f);
                 }
                 dirty = true;
             } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
@@ -883,6 +1024,7 @@ void app_main(void) {
                     byok_ble_kb_set_wifi_priority(false);
                     s_wifi_sel = 0;
                     s_wifi_scroll = 0;
+                    ui_list_anim_enter(&s_wifi_anim, 24.0f);
                 } else if (s_scr == SCR_WIFI_PASS) {
                     if (s_pass_len > 0) s_pass_buf[--s_pass_len] = 0;
                 } else {
@@ -909,6 +1051,7 @@ void app_main(void) {
                     file_mgr_close();
                     refresh_apps();
                     s_scr = SCR_MAIN;
+                    ui_list_anim_enter(&s_main_anim, -34.0f);
                 }
                 dirty = true;
             } else if (s_scr == SCR_WIFI_PASS) {
@@ -934,12 +1077,38 @@ void app_main(void) {
             }
         }
 
-        int64_t now = esp_timer_get_time() / 1000LL;
+        int64_t now_us = esp_timer_get_time();
+        int64_t now_ms = now_us / 1000LL;
         int64_t interval = (s_scr == SCR_FILES && web_files_is_running()) ? 1500 : 5000;
-        if (dirty || (now - last_refresh_ms) >= interval) {
-            last_refresh_ms = now;
+
+        if (dirty) {
+            // Kick physics immediately on input with a crisp initial step
+            float dt = (float)(now_us - last_frame_us) / 1000000.0f;
+            if (dt > 0.030f || dt < 0.008f) dt = 0.022f;
+            anim_active = step_active_anim(dt);
+            last_frame_us = now_us;
+            last_refresh_ms = now_ms;
+            render_current();
+        } else if (anim_active) {
+            float dt = (float)(now_us - last_frame_us) / 1000000.0f;
+            last_frame_us = now_us;
+            anim_active = step_active_anim(dt);
+            last_refresh_ms = now_ms;
+            render_current();
+        } else if ((now_ms - last_refresh_ms) >= interval) {
+            last_refresh_ms = now_ms;
+            last_frame_us = now_us;
             render_current();
         }
-        vTaskDelay(pdMS_TO_TICKS(20));
+
+        // 40 FPS target (25ms frame budget) while animating; ultra-low-power 20ms idle poll when settled
+        if (anim_active) {
+            int64_t spent_ms = (esp_timer_get_time() - now_us) / 1000LL;
+            int wait_ms = 24 - (int)spent_ms;
+            if (wait_ms < 2) wait_ms = 2;
+            vTaskDelay(pdMS_TO_TICKS((uint32_t)wait_ms));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
     }
 }
