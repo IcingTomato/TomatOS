@@ -8,8 +8,10 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
 
 ## Features
 
-- **Factory-Exact UC1611s Display Driver (`components/byok_bsp`)**
-  - Exact 1/80-duty monochrome panel initialization (`0xF1 0x4F`, N-line inversion, 1-bit B&W, calibrated NVS contrast `VBIAS`), crisp 5px/6px proportional UI font, pixel-art Wi-Fi / BLE / Battery icons, and live on-device contrast & backlight calibration.
+- **1 MHz Hardware I2C UC1611s Display Driver & Smooth UI Animations (`components/byok_bsp`, `launcher/main/ui_anim.h`)**
+  - Exact 1/80-duty monochrome panel initialization (`0xF1 0x4F`, N-line inversion, 1-bit B&W, calibrated NVS contrast `VBIAS`) over **1 MHz ESP32-S3 hardware `i2c_master`** with tight dirty-rect burst transfers (~30 ms full frame / ~4–10 ms partial).
+  - Smooth `OLED_UI`-style physics engine: spring-damped XOR inverted rounded selection pill (auto-morphing width), inertial pixel-level list scrolling, gliding vertical scrollbar, slide-in menu transitions, and elastic pop-open toasts.
+  - Crisp 5px/6px proportional UI font, pixel-art Wi-Fi / BLE / Battery icons, factory-calibrated 21-point LiPo battery LUT, and persistent **Wi-Fi & Bluetooth ON/OFF toggles** in `Settings`.
 - **Chrome 404 T-Rex Dino Boot Animation**
   - Parallel CPU0 init (microSD, Wi-Fi auto-connect, BLE HID keyboard reconnect) while the Dino jumps over cacti across the 240×80 screen.
 - **SD Card App Loader (`Apps`)**
