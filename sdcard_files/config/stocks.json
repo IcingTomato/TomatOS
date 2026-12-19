@@ -1,0 +1,15 @@
+{
+  "symbols": [
+    {"symbol": "NVDA",      "label": "NVDA"},
+    {"symbol": "AAPL",      "label": "AAPL"},
+    {"symbol": "TSLA",      "label": "TSLA"},
+    {"symbol": "^IXIC",     "label": "NASDAQ"},
+    {"symbol": "0700.HK",   "label": "TENCENT"},
+    {"symbol": "600519.SS", "label": "MAOTAI"},
+    {"symbol": "000001.SS", "label": "SSE"},
+    {"symbol": "BTC-USD",   "label": "BTC"},
+    {"symbol": "GC=F",      "label": "GOLD"}
+  ],
+  "refresh_sec": 30,
+  "auto_cycle_sec": 0
+}

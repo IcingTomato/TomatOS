@@ -32,6 +32,9 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
   - Cyberdeck ATC radar scope inspired by `nmatsuda/viz1090`, with 20 FPS dead-reckoning motion, rotating radar sweep beam, range rings, breadcrumb flight trails, heading vectors, and non-overlapping callsign/FL tags.
   - Four live views: **Split-Screen Radar Scope + Telemetry Strip**, **240×70 Wide Panoramic Map**, **Traffic Board (`view1090` style)**, and **Altitude Vertical Situation Display (VSD)**.
   - Works zero-config over Wi-Fi via free open ADS-B feeds (`opendata.adsb.fi` primary + `api.adsb.lol` fallback, 10 built-in global airspace sectors + auto IP geo), or points to your own local LAN `dump1090` / `readsb` / `tar1090` `aircraft.json` via `/sdcard/config/viz1090.json`.
+- **Pocket Bloomberg Stock & Crypto Ticker (`apps/stock_ticker`)**
+  - Four live market views: **Ticker Desk** (bold 9×14 price card, gain/loss pill & dither-filled sparkline), **Full-Screen OHLC K-Line** (hollow bullish / solid bearish candlesticks + MA5), **Watchlist Board** (5-row list with inline mini sparklines), and **Quad + Wall Street Tape** (2×2 live matrix + smooth 25 FPS inverted scrolling ticker tape).
+  - Supports US stocks, Hong Kong stocks, China A-shares, global indices, gold, and crypto across `1D / 5D / 1M / 6M` via Yahoo Finance v8 (with automatic Tencent `qt.gtimg.cn` fallback) and custom watchlists in `/sdcard/config/stocks.json`.
 - **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
   - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
   - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).
@@ -80,6 +83,7 @@ This builds:
 - `sdcard_files/apps/02_Flip_Weather.bin`
 - `sdcard_files/apps/04_WiFi_Analyzer.bin`
 - `sdcard_files/apps/05_Viz1090.bin`
+- `sdcard_files/apps/06_Stock_Ticker.bin`
 
 ### 3. (Optional) Patch Your Own Stock Firmware for Seamless Switching
 Generate a patched `Origin FW` image (`LIGHT + EXECUTE` → instant return to TomatOS) from your own 16 MB backup or extracted `factory.bin`:
@@ -118,6 +122,7 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 | **Flip Weather** | `UP` / `DOWN` / `EXECUTE` | Switch view / Force Wi-Fi sync |
 | **Wi-Fi Analyzer** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Spectrum ↔ Load / AP List → RSSI Tracker / Back |
 | **Viz1090 Radar** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Cycle locked flight / Quick Menu (View·Range·Sector) / Back |
+| **Stock Ticker** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Cycle symbol / Quick Menu (View·1D/5D/1M/6M·Auto Cycle) / Back |
 
 ---
 
@@ -129,7 +134,8 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 │   ├── ssh_terminal/       # Portable SSH-2 VT100 terminal SD app
 │   ├── flip_weather/       # NTP Mechanical Flip Clock + Weather Station SD app
 │   ├── wifi_analyzer/      # Passive 2.4 GHz Wi-Fi Channel Spectrum & RSSI Analyzer SD app
-│   └── viz1090/            # Live ADS-B Flight Radar Scope (viz1090-style) SD app
+│   ├── viz1090/            # Live ADS-B Flight Radar Scope (viz1090-style) SD app
+│   └── stock_ticker/       # Live Stock/Crypto Ticker, OHLC K-Line & Wall St Tape SD app
 ├── components/
 │   └── byok_bsp/           # Shared BSP: UC1611s LCD, fonts, GFX, buttons, SD, Wi-Fi, BLE HID, OTA, USB-Serial
 ├── launcher/               # TomatOS factory launcher, Dino boot anim, File Manager, Web/WebDAV server, Disk Mode
