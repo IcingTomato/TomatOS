@@ -134,13 +134,13 @@ static inline void metro_draw_pivot_header(const char *const *tabs, int tab_coun
     if (slide_px > 2 && tab_count > 1) {
         int prev_idx = (active_idx + tab_count - 1) % tab_count;
         int pw = metro_pivot_width(tabs[prev_idx]);
-        metro_pivot_str_clip(x - gap - pw, 2, tabs[prev_idx], 0, 0, clip_rx, 20, true);
+        metro_pivot_str_clip(x - gap - pw, 2, tabs[prev_idx], 0, 0, clip_rx, 21, true);
     }
 
     for (int k = 0; k < tab_count; k++) {
         int idx = (active_idx + k) % tab_count;
         bool dimmed = (k > 0);
-        metro_pivot_str_clip(x, 2, tabs[idx], 0, 0, clip_rx, 20, dimmed);
+        metro_pivot_str_clip(x, 2, tabs[idx], 0, 0, clip_rx, 21, dimmed);
         x += metro_pivot_width(tabs[idx]) + gap;
         if (x >= clip_rx) break;
     }
@@ -152,10 +152,10 @@ static inline void metro_draw_sub_header(const char *title_lower, const char *pe
                                          bool wifi, bool bt, int batt_pct, bool charging) {
     int clip_rx = metro_draw_status_corner(wifi, bt, batt_pct, charging);
     int x = 6 + slide_px;
-    metro_pivot_str_clip(x, 2, title_lower, 0, 0, clip_rx, 20, false);
+    metro_pivot_str_clip(x, 2, title_lower, 0, 0, clip_rx, 21, false);
     if (peek_lower && peek_lower[0]) {
         x += metro_pivot_width(title_lower) + 14;
-        metro_pivot_str_clip(x, 2, peek_lower, 0, 0, clip_rx, 20, true);
+        metro_pivot_str_clip(x, 2, peek_lower, 0, 0, clip_rx, 21, true);
     }
 }
 
@@ -222,7 +222,7 @@ static inline void metro_draw_two_line_item(int y, int sx,
 
     metro_item_str_clip(tx, y, title_lower, 6, clip_y0, max_x, clip_y1, false, false);
     if (subtext && subtext[0]) {
-        byok_gfx_str_ui_clip(tx, y + 12, subtext, 6, clip_y0, 232, clip_y1, false);
+        byok_gfx_str_ui_clip(tx, y + 13, subtext, 6, clip_y0, 232, clip_y1, false);
     }
 }
 
