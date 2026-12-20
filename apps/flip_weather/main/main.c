@@ -148,11 +148,10 @@ static bool step_flip_anims(float dt) {
     return active;
 }
 
-static void draw_top_strip(const char *left, bool wifi_active) {
+static void draw_top_strip(const char *left, bool wifi_on) {
     byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 10, false);
-    if (left) byok_gfx_str_ui_max(4, 2, left, 176, false);
 
-    // Compact right-aligned Battery + optional active Wi-Fi icon
+    // Home-screen-matching Wi-Fi + Battery icons (right-aligned)
     int x = BYOK_LCD_W - 4;
     bool chg = (s_chg == BYOK_CHG_CHARGING);
     if (s_batt_pct >= 0) {
@@ -171,10 +170,11 @@ static void draw_top_strip(const char *left, bool wifi_active) {
     x -= 15;
     byok_gfx_icon_battery(x, 1, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
     if (chg) x -= 5;
-    if (wifi_active) {
-        x -= (4 + 9);
-        byok_gfx_icon_wifi(x, 1, true);
-    }
+    int ww = wifi_on ? 9 : 10;
+    x -= (4 + ww);
+    byok_gfx_icon_wifi(x, 1, wifi_on);
+
+    if (left) byok_gfx_str_ui_max(4, 2, left, x - 4, false);
     byok_gfx_hline(0, 10, BYOK_LCD_W, true);
 }
 
@@ -190,7 +190,7 @@ static void render_view_desk(const struct tm *lt, time_t now_utc, const weather_
     } else {
         snprintf(hdr, sizeof(hdr), "SYNCING CLOCK...  :%02d", lt->tm_sec);
     }
-    draw_top_strip(hdr, wx->wifi_online || wx->syncing);
+    draw_top_strip(hdr, wx->wifi_online);
 
     // Left: 4 Mechanical Flip Cards (HH : MM), 34x60 each, y = 15..75
     const int cw = 34, ch = 60, cy = 15;
@@ -259,7 +259,7 @@ static void render_view_full_clock(const struct tm *lt, const weather_state_t *w
     } else {
         snprintf(hdr, sizeof(hdr), "FLIP CLOCK  (%.20s)", wx->status);
     }
-    draw_top_strip(hdr, wx->wifi_online || wx->syncing);
+    draw_top_strip(hdr, wx->wifi_online);
 
     // 6 Full-Screen Mechanical Flip Cards: HH : MM : SS (34x60 each, centered x=6..234)
     const int cw = 34, ch = 60, cy = 15;
@@ -281,7 +281,7 @@ static void render_view_forecast(const struct tm *lt, time_t now_utc, const weat
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "%02d:%02d  %.18s", lt->tm_hour, lt->tm_min,
              wx->valid ? wx->city : "WEATHER");
-    draw_top_strip(hdr, wx->wifi_online || wx->syncing);
+    draw_top_strip(hdr, wx->wifi_online);
 
     if (!wx->valid) {
         byok_gfx_str_ui(16, 28, "Waiting for Wi-Fi weather sync...", false);

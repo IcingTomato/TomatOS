@@ -159,9 +159,8 @@ static void draw_deg_glyph(int x, int y) {
     byok_gfx_pixel(x + 1, y + 2, true);
 }
 
-static void draw_top_strip(const char *left, bool pulse) {
+static void draw_top_strip(const char *left, bool wifi_on) {
     byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 10, false);
-    if (left) byok_gfx_str_ui_max(3, 2, left, 182, false);
 
     int x = BYOK_LCD_W - 4;
     bool chg = (s_chg == BYOK_CHG_CHARGING);
@@ -181,9 +180,11 @@ static void draw_top_strip(const char *left, bool pulse) {
     x -= 15;
     byok_gfx_icon_battery(x, 1, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
     if (chg) x -= 5;
-    if (pulse) {
-        byok_gfx_fill_rect(x - 6, 3, 3, 3, true);
-    }
+    int ww = wifi_on ? 9 : 10;
+    x -= (4 + ww);
+    byok_gfx_icon_wifi(x, 1, wifi_on);
+
+    if (left) byok_gfx_str_ui_max(3, 2, left, x - 4, false);
     byok_gfx_hline(0, 10, BYOK_LCD_W, true);
 }
 
@@ -462,9 +463,6 @@ static void draw_radar_scope(int vx0, int vy0, int vx1, int vy1,
         int blw = (int)strlen(bl) * 4 + 3;
         byok_gfx_fill_rect(vx0 + 1, vy1 - 7, blw, 7, false);
         byok_gfx_str4x6(vx0 + 2, vy1 - 6, bl, false);
-        if (s_snap.fetching) {
-            byok_gfx_fill_rect(vx0 + blw + 2, vy1 - 5, 3, 3, true);
-        }
     }
 }
 
@@ -574,7 +572,7 @@ static void render_radar_split(int64_t now_ms) {
     else snprintf(idx_s, sizeof(idx_s), "EXEC");
     byok_gfx_str4x6(sx, 71, idx_s, false);
 
-    // Compact right-aligned battery icon + pct
+    // Compact right-aligned Wi-Fi + battery icon + pct
     int bx = 237;
     bool chg = (s_chg == BYOK_CHG_CHARGING);
     if (s_batt_pct >= 0) {
@@ -584,9 +582,17 @@ static void render_radar_split(int64_t now_ms) {
         bx -= pw;
         byok_gfx_str4x6(bx, 71, pb, false);
         bx -= 2;
+    } else if (chg) {
+        bx -= 12;
+        byok_gfx_str4x6(bx, 71, "CHG", false);
+        bx -= 2;
     }
     bx -= 15;
     byok_gfx_icon_battery(bx, 69, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
+    if (chg) bx -= 5;
+    int ww = s_snap.wifi_online ? 9 : 10;
+    bx -= (3 + ww);
+    byok_gfx_icon_wifi(bx, 69, s_snap.wifi_online);
 }
 
 static void render_wide_map(int64_t now_ms) {
@@ -610,7 +616,7 @@ static void render_wide_map(int64_t now_ms) {
         snprintf(hdr, sizeof(hdr), "WIDE %s %dNM  %s",
                  s_snap.sector_code, s_snap.range_nm, s_snap.status);
     }
-    draw_top_strip(hdr, s_snap.fetching);
+    draw_top_strip(hdr, s_snap.wifi_online);
     draw_radar_scope(0, 11, 239, 79, 7, false, now_ms);
     if (s_snap.has_fix && s_snap.count == 0) {
         byok_gfx_fill_round_rect(54, 37, 132, 13, 2, false);
@@ -624,7 +630,7 @@ static void render_board(void) {
 
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "TRAFFIC %s (%d AC)", s_snap.sector_code, s_snap.count);
-    draw_top_strip(hdr, s_snap.fetching);
+    draw_top_strip(hdr, s_snap.wifi_online);
 
     // Table header (49 chars * 4px = 196px, crisp ATC columns)
     byok_gfx_str4x6(6, 12, "CALLSIGN TYPE ALT    SPD  HDG  DIST  REG     SQK", false);
@@ -695,7 +701,7 @@ static void render_vsd(void) {
     } else {
         snprintf(hdr, sizeof(hdr), "ALT PROFILE %s  (%d AC)", s_snap.sector_code, s_snap.count);
     }
-    draw_top_strip(hdr, s_snap.fetching);
+    draw_top_strip(hdr, s_snap.wifi_online);
 
     // Plot area x = 22..235, y = 14..67 (0..45,000 ft vertically, 0..range_nm*1.3 horizontally)
     const int gx0 = 22, gx1 = 235, gy0 = 14, gy1 = 67;

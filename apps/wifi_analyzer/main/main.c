@@ -102,9 +102,8 @@ static void draw_line(int x0, int y0, int x1, int y1, bool ink) {
     }
 }
 
-static void draw_top_strip(const char *left, bool pulse) {
+static void draw_top_strip(const char *left, bool wifi_on) {
     byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 10, false);
-    if (left) byok_gfx_str_ui_max(3, 2, left, 182, false);
 
     int x = BYOK_LCD_W - 4;
     bool chg = (s_chg == BYOK_CHG_CHARGING);
@@ -124,10 +123,11 @@ static void draw_top_strip(const char *left, bool pulse) {
     x -= 15;
     byok_gfx_icon_battery(x, 1, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
     if (chg) x -= 5;
-    if (pulse) {
-        // Tiny scanning activity dot left of battery
-        byok_gfx_fill_rect(x - 6, 3, 3, 3, true);
-    }
+    int ww = wifi_on ? 9 : 10;
+    x -= (4 + ww);
+    byok_gfx_icon_wifi(x, 1, wifi_on);
+
+    if (left) byok_gfx_str_ui_max(3, 2, left, x - 4, false);
     byok_gfx_hline(0, 10, BYOK_LCD_W, true);
 }
 
@@ -320,7 +320,7 @@ static void render_spectrum(void) {
     } else {
         snprintf(hdr, sizeof(hdr), "SPECTRUM  %d APs  Best:CH%d", s_ap_count, s_best_ch);
     }
-    draw_top_strip(hdr, s_scanning_now);
+    draw_top_strip(hdr, s_scan_seq > 0 || s_scanning_now);
 
     const int y_top = 13, y_bot = 68;
     // Left dBm axis + subtle dotted gridlines
@@ -394,7 +394,7 @@ static void render_load(void) {
 
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "CH LOAD   Best:CH%d  (%d APs)", s_best_ch, s_ap_count);
-    draw_top_strip(hdr, s_scanning_now);
+    draw_top_strip(hdr, s_scan_seq > 0 || s_scanning_now);
 
     int max_load = 60;
     for (int ch = 1; ch <= 13; ch++) {
@@ -455,7 +455,7 @@ static void render_list(void) {
 
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "AP LIST (%d)  Best:CH%d", s_ap_count, s_best_ch);
-    draw_top_strip(hdr, s_scanning_now);
+    draw_top_strip(hdr, s_scan_seq > 0 || s_scanning_now);
 
     if (s_ap_count == 0) {
         byok_gfx_str_ui(12, 28, "Scanning 2.4GHz networks...", false);
@@ -505,7 +505,7 @@ static void render_track(void) {
 
     char hdr[52];
     snprintf(hdr, sizeof(hdr), "TRACK %.16s CH%d", s_track_ssid, s_track_ch);
-    draw_top_strip(hdr, s_scanning_now);
+    draw_top_strip(hdr, s_scan_seq > 0 || s_scanning_now);
 
     // Left waveform box (x = 4..164, y = 14..66)
     const int gx0 = 6, gx1 = 162, gy0 = 14, gy1 = 66;

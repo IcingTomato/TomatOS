@@ -179,9 +179,8 @@ static void draw_tri_dn(int x, int y, bool ink) {
     byok_gfx_pixel(x + 2, y + 3, ink);
 }
 
-static void draw_top_strip(const char *left, bool pulse) {
+static void draw_top_strip(const char *left, bool wifi_on) {
     byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 10, false);
-    if (left) byok_gfx_str_ui_max(3, 2, left, 182, false);
 
     int x = BYOK_LCD_W - 4;
     bool chg = (s_chg == BYOK_CHG_CHARGING);
@@ -201,9 +200,11 @@ static void draw_top_strip(const char *left, bool pulse) {
     x -= 15;
     byok_gfx_icon_battery(x, 1, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
     if (chg) x -= 5;
-    if (pulse) {
-        byok_gfx_fill_rect(x - 6, 3, 3, 3, true);
-    }
+    int ww = wifi_on ? 9 : 10;
+    x -= (4 + ww);
+    byok_gfx_icon_wifi(x, 1, wifi_on);
+
+    if (left) byok_gfx_str_ui_max(3, 2, left, x - 4, false);
     byok_gfx_hline(0, 10, BYOK_LCD_W, true);
 }
 
@@ -298,7 +299,7 @@ static void render_desk(void) {
     } else {
         snprintf(hdr, sizeof(hdr), "STOCK TICKER  %s", s_st.status);
     }
-    draw_top_strip(hdr, s_st.fetching);
+    draw_top_strip(hdr, s_st.wifi_online);
 
     if (!q) {
         byok_gfx_str_ui(16, 36, "No symbols configured", false);
@@ -405,7 +406,7 @@ static void render_kline(void) {
     } else {
         snprintf(hdr, sizeof(hdr), "K-LINE  %s  %s", q ? q->label : "---", s_st.status);
     }
-    draw_top_strip(hdr, s_st.fetching);
+    draw_top_strip(hdr, s_st.wifi_online);
 
     if (!q || !q->valid || q->candle_count < 2) {
         byok_gfx_str_ui(16, 36, s_st.fetching ? "Fetching OHLC candles..." : "No OHLC chart data", false);
@@ -502,7 +503,7 @@ static void render_board(void) {
     char hdr[72];
     snprintf(hdr, sizeof(hdr), "WATCHLIST (%d)  [%s]  %s",
              s_st.count, stock_range_name(s_range), s_st.status);
-    draw_top_strip(hdr, s_st.fetching);
+    draw_top_strip(hdr, s_st.wifi_online);
 
     const int vis = 5;
     if (s_sel < s_board_scroll) s_board_scroll = s_sel;
@@ -590,7 +591,7 @@ static void render_tape_quad(void) {
     char hdr[48];
     snprintf(hdr, sizeof(hdr), "MARKET WALL %d/%d  [%s]",
              s_quad_page + 1, pages, stock_range_name(s_range));
-    draw_top_strip(hdr, s_st.fetching);
+    draw_top_strip(hdr, s_st.wifi_online);
 
     // 2x2 Quad Grid (y = 11..64 -> two 27px-tall rows, two 120px-wide cols)
     byok_gfx_vline(120, 11, 54, true);
@@ -736,6 +737,7 @@ void app_main(void) {
 
     uint32_t last_seq = 0;
     bool last_fetching = false;
+    bool last_wifi = false;
     int64_t last_frame_ms = 0;
 
     render_frame();
@@ -853,9 +855,10 @@ void app_main(void) {
         }
 
         stock_net_get_state(&s_st);
-        if (s_st.seq != last_seq || s_st.fetching != last_fetching) {
+        if (s_st.seq != last_seq || s_st.fetching != last_fetching || s_st.wifi_online != last_wifi) {
             last_seq = s_st.seq;
             last_fetching = s_st.fetching;
+            last_wifi = s_st.wifi_online;
             dirty = true;
         }
 
