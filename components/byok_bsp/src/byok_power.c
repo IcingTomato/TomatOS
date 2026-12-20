@@ -328,6 +328,25 @@ void byok_settings_save_bt_enabled(bool enabled) {
     }
 }
 
+bool byok_settings_load_dark_mode(void) {
+    uint8_t v = 1; // Default ON (authentic WP7 Dark Mode) on metro-ui branch
+    nvs_handle_t h;
+    if (nvs_open(CFG_NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "dark_ui", &v);
+        nvs_close(h);
+    }
+    return v != 0;
+}
+
+void byok_settings_save_dark_mode(bool dark) {
+    nvs_handle_t h;
+    if (nvs_open(CFG_NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "dark_ui", dark ? 1 : 0);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
 void byok_power_off(void) {
     ESP_LOGW(TAG, "Powering off...");
     byok_led_set(BYOK_LED_OFF, 0, 0, 0);

@@ -31,6 +31,8 @@ bool byok_settings_load_wifi_enabled(void);
 void byok_settings_save_wifi_enabled(bool enabled);
 bool byok_settings_load_bt_enabled(void);
 void byok_settings_save_bt_enabled(bool enabled);
+bool byok_settings_load_dark_mode(void);
+void byok_settings_save_dark_mode(bool dark);
 
 // Power off cleanly (on USB power, restarts instead)
 void byok_power_off(void);

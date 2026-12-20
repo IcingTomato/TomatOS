@@ -19,3 +19,5 @@ uint8_t  byok_lcd_get_contrast(void);
 void     byok_lcd_set_bias(uint8_t bias_idx); // 0=1/5(0xE8), 1=1/10(0xE9), 2=1/11(0xEA), 3=1/12(0xEB)
 uint8_t  byok_lcd_get_bias(void);
 const char *byok_lcd_bias_str(uint8_t bias_idx);
+void     byok_lcd_set_dark_mode(bool dark);
+bool     byok_lcd_get_dark_mode(void);

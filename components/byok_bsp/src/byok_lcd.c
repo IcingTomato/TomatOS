@@ -27,6 +27,7 @@ static uint8_t s_txbuf[LCD_PAGESZ];
 static bool    s_sent_valid = false;
 static uint8_t s_contrast   = BYOK_LCD_DEFAULT_CONTRAST;
 static uint8_t s_bias_idx   = 1; // 0xE9 = 1/10 default
+static bool    s_dark_mode  = false;
 static int     s_err        = 0;
 static SemaphoreHandle_t s_lock = NULL;
 
@@ -135,7 +136,7 @@ static void pack_pages(const uint8_t *src, uint8_t *dst) {
                 if (v5 & m) b |= 0x20;
                 if (v6 & m) b |= 0x40;
                 if (v7 & m) b |= 0x80;
-                *out++ = (uint8_t)~b; // panel runs inverted
+                *out++ = s_dark_mode ? b : (uint8_t)~b; // panel runs inverted (0xA7)
             }
         }
     }
@@ -178,6 +179,17 @@ uint8_t byok_lcd_get_bias(void) {
 const char *byok_lcd_bias_str(uint8_t bias_idx) {
     static const char *names[4] = {"1/5", "1/10", "1/11", "1/12"};
     return (bias_idx <= 3) ? names[bias_idx] : "1/10";
+}
+
+void byok_lcd_set_dark_mode(bool dark) {
+    if (s_dark_mode != dark) {
+        s_dark_mode = dark;
+        s_sent_valid = false; // force full-frame refresh with new polarity
+    }
+}
+
+bool byok_lcd_get_dark_mode(void) {
+    return s_dark_mode;
 }
 
 void byok_lcd_flush(void) {
