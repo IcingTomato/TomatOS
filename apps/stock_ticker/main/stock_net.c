@@ -33,15 +33,21 @@ typedef struct {
 } default_sym_t;
 
 static const default_sym_t s_defaults[] = {
+    {"000001.SS", "SSE"},
+    {"399001.SZ", "SZSE"},
+    {"^HSI",      "HSI"},
+    {"^N225",     "NIKKEI"},
+    {"^IXIC",     "NASDAQ"},
+    {"^GSPC",     "S&P500"},
+    {"^DJI",      "DOW"},
+    {"GC=F",      "GOLD"},
+    {"CL=F",      "OIL"},
     {"NVDA",      "NVDA"},
     {"AAPL",      "AAPL"},
-    {"TSLA",      "TSLA"},
-    {"^IXIC",     "NASDAQ"},
-    {"0700.HK",   "TENCENT"},
-    {"600519.SS", "MAOTAI"},
-    {"000001.SS", "SSE"},
-    {"BTC-USD",   "BTC"},
-    {"GC=F",      "GOLD"},
+    {"AMZN",      "AMZN"},
+    {"MSFT",      "MSFT"},
+    {"QCOM",      "QCOM"},
+    {"AVGO",      "AVGO"},
 };
 
 static const char *RANGE_NAMES[STK_RANGE_COUNT]     = {"1D", "5D", "1M", "6M"};
@@ -75,15 +81,21 @@ static void write_default_config_if_missing(void) {
     static const char *DEF_JSON =
         "{\n"
         "  \"symbols\": [\n"
+        "    {\"symbol\": \"000001.SS\", \"label\": \"SSE\"},\n"
+        "    {\"symbol\": \"399001.SZ\", \"label\": \"SZSE\"},\n"
+        "    {\"symbol\": \"^HSI\",      \"label\": \"HSI\"},\n"
+        "    {\"symbol\": \"^N225\",     \"label\": \"NIKKEI\"},\n"
+        "    {\"symbol\": \"^IXIC\",     \"label\": \"NASDAQ\"},\n"
+        "    {\"symbol\": \"^GSPC\",     \"label\": \"S&P500\"},\n"
+        "    {\"symbol\": \"^DJI\",      \"label\": \"DOW\"},\n"
+        "    {\"symbol\": \"GC=F\",      \"label\": \"GOLD\"},\n"
+        "    {\"symbol\": \"CL=F\",      \"label\": \"OIL\"},\n"
         "    {\"symbol\": \"NVDA\",      \"label\": \"NVDA\"},\n"
         "    {\"symbol\": \"AAPL\",      \"label\": \"AAPL\"},\n"
-        "    {\"symbol\": \"TSLA\",      \"label\": \"TSLA\"},\n"
-        "    {\"symbol\": \"^IXIC\",     \"label\": \"NASDAQ\"},\n"
-        "    {\"symbol\": \"0700.HK\",   \"label\": \"TENCENT\"},\n"
-        "    {\"symbol\": \"600519.SS\", \"label\": \"MAOTAI\"},\n"
-        "    {\"symbol\": \"000001.SS\", \"label\": \"SSE\"},\n"
-        "    {\"symbol\": \"BTC-USD\",   \"label\": \"BTC\"},\n"
-        "    {\"symbol\": \"GC=F\",      \"label\": \"GOLD\"}\n"
+        "    {\"symbol\": \"AMZN\",      \"label\": \"AMZN\"},\n"
+        "    {\"symbol\": \"MSFT\",      \"label\": \"MSFT\"},\n"
+        "    {\"symbol\": \"QCOM\",      \"label\": \"QCOM\"},\n"
+        "    {\"symbol\": \"AVGO\",      \"label\": \"AVGO\"}\n"
         "  ],\n"
         "  \"refresh_sec\": 30,\n"
         "  \"auto_cycle_sec\": 0\n"
@@ -343,6 +355,17 @@ static bool fetch_yahoo_quote(const char *symbol, stock_range_t rng,
     }
 
     cJSON_Delete(root);
+
+    // On weekends/holidays, futures (GC=F, CL=F) return 0 intraday candles on range=1d;
+    // transparently backfill candles from 5d while preserving exact 1D quote & % change!
+    if (parsed && rng == STK_RANGE_1D && dst->candle_count < 2 && !s_stop) {
+        stock_quote_t tmp = *dst;
+        if (fetch_yahoo_quote(symbol, STK_RANGE_5D, buf, cap, &tmp) && tmp.candle_count >= 2) {
+            memcpy(dst->candles, tmp.candles, sizeof(dst->candles));
+            dst->candle_count = tmp.candle_count;
+            dst->candle_range = STK_RANGE_1D;
+        }
+    }
     return parsed;
 }
 

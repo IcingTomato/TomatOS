@@ -1,14 +1,20 @@
 {
   "symbols": [
+    {"symbol": "000001.SS", "label": "SSE"},
+    {"symbol": "399001.SZ", "label": "SZSE"},
+    {"symbol": "^HSI",      "label": "HSI"},
+    {"symbol": "^N225",     "label": "NIKKEI"},
+    {"symbol": "^IXIC",     "label": "NASDAQ"},
+    {"symbol": "^GSPC",     "label": "S&P500"},
+    {"symbol": "^DJI",      "label": "DOW"},
+    {"symbol": "GC=F",      "label": "GOLD"},
+    {"symbol": "CL=F",      "label": "OIL"},
     {"symbol": "NVDA",      "label": "NVDA"},
     {"symbol": "AAPL",      "label": "AAPL"},
-    {"symbol": "TSLA",      "label": "TSLA"},
-    {"symbol": "^IXIC",     "label": "NASDAQ"},
-    {"symbol": "0700.HK",   "label": "TENCENT"},
-    {"symbol": "600519.SS", "label": "MAOTAI"},
-    {"symbol": "000001.SS", "label": "SSE"},
-    {"symbol": "BTC-USD",   "label": "BTC"},
-    {"symbol": "GC=F",      "label": "GOLD"}
+    {"symbol": "AMZN",      "label": "AMZN"},
+    {"symbol": "MSFT",      "label": "MSFT"},
+    {"symbol": "QCOM",      "label": "QCOM"},
+    {"symbol": "AVGO",      "label": "AVGO"}
   ],
   "refresh_sec": 30,
   "auto_cycle_sec": 0
