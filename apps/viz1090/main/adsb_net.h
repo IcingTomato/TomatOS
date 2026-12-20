@@ -6,7 +6,7 @@
 #define VIZ1090_CONFIG_PATH  "/sdcard/config/viz1090.json"
 #define ADSB_MAX_AC          48
 #define ADSB_TRAIL_LEN       12
-#define ADSB_SECTOR_COUNT    10
+#define ADSB_SECTOR_COUNT    11
 
 typedef struct {
     const char *code;
@@ -26,6 +26,8 @@ typedef struct {
     char            reg[10];       // Registration e.g. JA835J
     char            type_code[6];  // ICAO aircraft type e.g. B789, A321
     char            squawk[6];     // 4-digit squawk
+    char            orig[6];       // Origin IATA e.g. PEK, XIY
+    char            dest[6];       // Destination IATA e.g. PVG, SHA
     double          lat;
     double          lon;
     float           dist_nm;       // Great-circle/local tangent distance from center

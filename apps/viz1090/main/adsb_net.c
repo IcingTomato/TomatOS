@@ -23,12 +23,13 @@ static const char *TAG = "adsb_net";
 #define TRAIL_SLOTS     96
 
 static const adsb_sector_preset_t s_presets[ADSB_SECTOR_COUNT] = {
-    {"AUTO", "Local (IP)",     35.5494,  139.7798},
-    {"HND",  "Tokyo Haneda",   35.5494,  139.7798},
+    {"AUTO", "Local (IP)",     31.1443,  121.8083},
+    {"PVG",  "SH Pudong",      31.1443,  121.8083},
+    {"SHA",  "SH Hongqiao",    31.1979,  121.3363},
+    {"PEK",  "Beijing Cap",    40.0799,  116.6031},
     {"HKG",  "Hong Kong",      22.3080,  113.9185},
     {"TPE",  "Taipei Taoyuan", 25.0797,  121.2342},
-    {"PEK",  "Beijing Cap",    40.0799,  116.6031},
-    {"PVG",  "Shanghai PVG",   31.1443,  121.8083},
+    {"HND",  "Tokyo Haneda",   35.5494,  139.7798},
     {"SIN",  "Singapore",       1.3644,  103.9915},
     {"LHR",  "London LHR",     51.4700,   -0.4543},
     {"SFO",  "San Francisco",  37.6213, -122.3790},
@@ -194,7 +195,7 @@ static bool http_get_to_buf(const char *url, char *buf, size_t cap, size_t *out_
         .timeout_ms = timeout_ms,
         .buffer_size = 4096,
         .buffer_size_tx = 1024,
-        .user_agent = "TomatOS-Viz1090/1.0",
+        .user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
         .crt_bundle_attach = is_https ? esp_crt_bundle_attach : NULL,
     };
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
@@ -516,6 +517,177 @@ static void update_trail_for_ac(adsb_aircraft_t *a, int64_t now_ms, double cos_l
     memcpy(a->trail, t->pts, sizeof(adsb_trail_pt_t) * (size_t)t->len);
 }
 
+// Zero-allocation parser for Flightradar24 feed.js JSON:
+// { "full_count":..., "43100f89": [hex, lat, lon, hdg, alt, gs, sqk, radar, type, reg, ts, orig, dest, flt, gnd, vspd, callsign, ...], ... }
+static bool parse_fr24_array(const char *arr_start, const char *arr_end,
+                             double lat0, double lon0, double cos_lat0,
+                             adsb_aircraft_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->alt_ft = -1;
+
+    const char *p = skip_ws(arr_start, arr_end);
+    if (p >= arr_end || *p != '[') return false;
+    p++;
+
+    bool has_lat = false, has_lon = false;
+    char flt_num[12] = "";
+    char call_s[12] = "";
+    int field = 0;
+
+    while (p < arr_end) {
+        p = skip_ws(p, arr_end);
+        if (p >= arr_end || *p == ']') break;
+        if (*p == ',') { p++; continue; }
+
+        if (field == 0 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->hex, sizeof(out->hex));
+        } else if (field == 1) {
+            char *ep = NULL;
+            out->lat = strtod(p, &ep);
+            if (ep > p) { has_lat = true; p = ep; } else p = skip_json_val(p, arr_end);
+        } else if (field == 2) {
+            char *ep = NULL;
+            out->lon = strtod(p, &ep);
+            if (ep > p) { has_lon = true; p = ep; } else p = skip_json_val(p, arr_end);
+        } else if (field == 3) {
+            char *ep = NULL;
+            double v = strtod(p, &ep);
+            if (ep > p) { out->track_deg = (float)v; out->has_track = true; p = ep; }
+            else p = skip_json_val(p, arr_end);
+        } else if (field == 4) {
+            char *ep = NULL;
+            double v = strtod(p, &ep);
+            if (ep > p) { out->alt_ft = (int32_t)lround(v); p = ep; }
+            else p = skip_json_val(p, arr_end);
+        } else if (field == 5) {
+            char *ep = NULL;
+            double v = strtod(p, &ep);
+            if (ep > p) { out->gs_kt = (float)v; p = ep; }
+            else p = skip_json_val(p, arr_end);
+        } else if (field == 6 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->squawk, sizeof(out->squawk));
+            if (strcmp(out->squawk, "7500") == 0 ||
+                strcmp(out->squawk, "7600") == 0 ||
+                strcmp(out->squawk, "7700") == 0) {
+                out->is_emergency = true;
+            }
+        } else if (field == 8 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->type_code, sizeof(out->type_code));
+            trim_spaces(out->type_code);
+        } else if (field == 9 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->reg, sizeof(out->reg));
+            trim_spaces(out->reg);
+        } else if (field == 11 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->orig, sizeof(out->orig));
+            trim_spaces(out->orig);
+        } else if (field == 12 && *p == '"') {
+            p = parse_json_str(p, arr_end, out->dest, sizeof(out->dest));
+            trim_spaces(out->dest);
+        } else if (field == 13 && *p == '"') {
+            p = parse_json_str(p, arr_end, flt_num, sizeof(flt_num));
+            trim_spaces(flt_num);
+        } else if (field == 14) {
+            char *ep = NULL;
+            long v = strtol(p, &ep, 10);
+            if (ep > p) { out->on_ground = (v != 0); p = ep; }
+            else p = skip_json_val(p, arr_end);
+        } else if (field == 15) {
+            char *ep = NULL;
+            long v = strtol(p, &ep, 10);
+            if (ep > p) { out->vrate_fpm = (int32_t)v; p = ep; }
+            else p = skip_json_val(p, arr_end);
+        } else if (field == 16 && *p == '"') {
+            p = parse_json_str(p, arr_end, call_s, sizeof(call_s));
+            trim_spaces(call_s);
+        } else {
+            p = skip_json_val(p, arr_end);
+        }
+        field++;
+    }
+
+    if (!has_lat || !has_lon || field < 14) return false;
+    if (out->on_ground) out->alt_ft = 0;
+
+    if (call_s[0]) snprintf(out->callsign, sizeof(out->callsign), "%.9s", call_s);
+    else if (flt_num[0]) snprintf(out->callsign, sizeof(out->callsign), "%.9s", flt_num);
+    else if (out->reg[0]) snprintf(out->callsign, sizeof(out->callsign), "%.9s", out->reg);
+    else if (out->hex[0]) snprintf(out->callsign, sizeof(out->callsign), "%.7s", out->hex);
+    else snprintf(out->callsign, sizeof(out->callsign), "UNKNOWN");
+
+    double dy = (out->lat - lat0) * 60.0;
+    double dx = (out->lon - lon0) * 60.0 * cos_lat0;
+    out->dist_nm = (float)hypot(dx, dy);
+    float brg = (float)(atan2(dx, dy) * (180.0 / M_PI));
+    if (brg < 0.0f) brg += 360.0f;
+    out->brg_deg = brg;
+    return true;
+}
+
+static bool parse_fr24_payload(const char *json, size_t len,
+                               double lat0, double lon0,
+                               adsb_aircraft_t *dst, int max_dst,
+                               int *out_count, int *out_total) {
+    const char *end = json + len;
+    const char *p = skip_ws(json, end);
+    if (p >= end || *p != '{') return false;
+    p++;
+
+    double cos_lat0 = cos(lat0 * (M_PI / 180.0));
+    if (cos_lat0 < 0.1) cos_lat0 = 0.1;
+
+    int tmp_cap = 256;
+    adsb_aircraft_t *tmp = heap_caps_calloc((size_t)tmp_cap, sizeof(adsb_aircraft_t),
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!tmp) {
+        tmp_cap = max_dst;
+        tmp = calloc((size_t)tmp_cap, sizeof(adsb_aircraft_t));
+    }
+    if (!tmp) return false;
+
+    int found = 0;
+    int total_seen = 0;
+    while (p < end) {
+        p = skip_ws(p, end);
+        if (p >= end || *p == '}') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') { p++; continue; }
+
+        char key[24];
+        p = parse_json_str(p, end, key, sizeof(key));
+        p = skip_ws(p, end);
+        if (p >= end || *p != ':') break;
+        p = skip_ws(p + 1, end);
+        if (p >= end) break;
+
+        if (*p == '[') {
+            const char *arr_start = p;
+            const char *arr_end = skip_json_val(p, end);
+            total_seen++;
+            adsb_aircraft_t ac;
+            if (parse_fr24_array(arr_start, arr_end, lat0, lon0, cos_lat0, &ac)) {
+                if (found < tmp_cap) tmp[found++] = ac;
+            }
+            p = arr_end;
+        } else {
+            p = skip_json_val(p, end);
+        }
+    }
+
+    if (found > 1) qsort(tmp, (size_t)found, sizeof(adsb_aircraft_t), cmp_ac_dist);
+
+    int take = (found < max_dst) ? found : max_dst;
+    int64_t now_ms = esp_timer_get_time() / 1000LL;
+    for (int i = 0; i < take; i++) {
+        dst[i] = tmp[i];
+        update_trail_for_ac(&dst[i], now_ms, cos_lat0);
+    }
+
+    free(tmp);
+    if (out_count) *out_count = take;
+    if (out_total) *out_total = total_seen;
+    return true;
+}
+
 static bool parse_adsb_payload(const char *json, size_t len,
                                double lat0, double lon0,
                                adsb_aircraft_t *dst, int max_dst,
@@ -679,22 +851,40 @@ static void adsb_worker_task(void *arg) {
         if (api_dist > 250) api_dist = 250;
         if (api_dist < 25) api_dist = 25;
 
-        char url[192];
+        char url[256];
         size_t rx_len = 0;
         bool ok = false;
-        const char *src_name = "adsb.fi";
+        bool is_fr24 = false;
+        const char *src_name = "fr24";
 
         if (sec == -1 && s_cfg.source_url[0]) {
             src_name = "dump1090";
             ok = http_get_to_buf(s_cfg.source_url, http_buf, HTTP_BUF_MAX, &rx_len, 5000);
         } else {
-            // Primary: opendata.adsb.fi (free, zero API key, Cloudflare global edge)
+            // Primary: Flightradar24 public bounding-box feed (full global + China PVG/SHA/PEK coverage + routes!)
+            double cos_l = cos(lat0 * (M_PI / 180.0));
+            if (cos_l < 0.15) cos_l = 0.15;
+            double dlat = (double)api_dist / 60.0;
+            double dlon = (double)api_dist / (60.0 * cos_l);
             snprintf(url, sizeof(url),
-                     "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%d",
-                     lat0, lon0, api_dist);
+                     "https://data-cloud.flightradar24.com/zones/fcgi/feed.js"
+                     "?bounds=%.3f,%.3f,%.3f,%.3f"
+                     "&faa=1&satellite=1&mlat=1&flarm=1&adsb=1&gnd=1&air=1&vehicles=0&estimated=1&maxage=14400&gliders=0&stats=0",
+                     lat0 + dlat, lat0 - dlat, lon0 - dlon, lon0 + dlon);
             ok = http_get_to_buf(url, http_buf, HTTP_BUF_MAX, &rx_len, 9000);
+            if (ok) {
+                is_fr24 = true;
+                src_name = "fr24";
+            } else if (!s_stop) {
+                // Fallback 1: opendata.adsb.fi
+                src_name = "adsb.fi";
+                snprintf(url, sizeof(url),
+                         "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%d",
+                         lat0, lon0, api_dist);
+                ok = http_get_to_buf(url, http_buf, HTTP_BUF_MAX, &rx_len, 9000);
+            }
             if (!ok && !s_stop) {
-                // Automatic fallback: api.adsb.lol
+                // Fallback 2: api.adsb.lol
                 src_name = "adsb.lol";
                 snprintf(url, sizeof(url),
                          "https://api.adsb.lol/v2/point/%.4f/%.4f/%d",
@@ -708,8 +898,14 @@ static void adsb_worker_task(void *arg) {
         if (ok) {
             adsb_aircraft_t *parsed = calloc(ADSB_MAX_AC, sizeof(adsb_aircraft_t));
             int cnt = 0, tot = 0;
-            bool p_ok = parsed && parse_adsb_payload(http_buf, rx_len, lat0, lon0,
-                                                     parsed, ADSB_MAX_AC, &cnt, &tot);
+            bool p_ok = false;
+            if (parsed) {
+                if (is_fr24) {
+                    p_ok = parse_fr24_payload(http_buf, rx_len, lat0, lon0, parsed, ADSB_MAX_AC, &cnt, &tot);
+                } else {
+                    p_ok = parse_adsb_payload(http_buf, rx_len, lat0, lon0, parsed, ADSB_MAX_AC, &cnt, &tot);
+                }
+            }
             if (p_ok) {
                 if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
                 memcpy(s_snap.ac, parsed, sizeof(adsb_aircraft_t) * (size_t)cnt);

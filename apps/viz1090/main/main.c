@@ -291,6 +291,25 @@ static void draw_radar_scope(int vx0, int vy0, int vx1, int vy1,
     double cos_lat0 = cos(lat0 * (double)DEG2RAD);
     if (cos_lat0 < 0.1) cos_lat0 = 0.1;
 
+    // 2.5 Plot nearby hub airport beacons (e.g. PVG & SHA mutually visible on Shanghai scope!)
+    for (int p = 1; p < ADSB_SECTOR_COUNT; p++) {
+        const adsb_sector_preset_t *ap = adsb_get_preset(p);
+        float ady = (float)((ap->lat - lat0) * 60.0);
+        float adx = (float)((ap->lon - lon0) * 60.0 * cos_lat0);
+        int ax = cx + (int)lroundf(adx * px_per_nm);
+        int ay = cy - (int)lroundf(ady * px_per_nm);
+        if (abs(ax - cx) <= 4 && abs(ay - cy) <= 4) continue; // skip center crosshair itself
+        if (ax >= vx0 + 6 && ax <= vx1 - 18 && ay >= vy0 + 8 && ay <= vy1 - 8) {
+            // Crisp tiny 'x' beacon + 3-letter IATA tag
+            clip_px(ax - 1, ay - 1, vx0, vy0, vx1, vy1, true);
+            clip_px(ax + 1, ay - 1, vx0, vy0, vx1, vy1, true);
+            clip_px(ax,     ay,     vx0, vy0, vx1, vy1, true);
+            clip_px(ax - 1, ay + 1, vx0, vy0, vx1, vy1, true);
+            clip_px(ax + 1, ay + 1, vx0, vy0, vx1, vy1, true);
+            byok_gfx_str4x6(ax + 3, ay - 2, ap->code, false);
+        }
+    }
+
     float dt_s = 0.0f;
     if (s_snap.last_ok_ms > 0 && now_ms > s_snap.last_ok_ms) {
         dt_s = (float)(now_ms - s_snap.last_ok_ms) / 1000.0f;
@@ -487,11 +506,19 @@ static void render_radar_split(int64_t now_ms) {
         else snprintf(hdr, sizeof(hdr), "%s", a->callsign);
         byok_gfx_str_ui_max(sx, 2, hdr, 238, true);
 
-        // Row 1: Reg / Hex + Squawk
-        char r1[32];
+        // Row 1: Route (ORIG->DEST) + Reg, or Reg + Squawk
+        char r1[36];
         const char *id_str = a->reg[0] ? a->reg : a->hex;
-        if (a->squawk[0]) snprintf(r1, sizeof(r1), "%-7.7s Q%s", id_str, a->squawk);
-        else snprintf(r1, sizeof(r1), "%s", id_str);
+        if (a->orig[0] || a->dest[0]) {
+            snprintf(r1, sizeof(r1), "%s-%s %.7s",
+                     a->orig[0] ? a->orig : "???",
+                     a->dest[0] ? a->dest : "???",
+                     id_str);
+        } else if (a->squawk[0]) {
+            snprintf(r1, sizeof(r1), "%-7.7s Q%s", id_str, a->squawk);
+        } else {
+            snprintf(r1, sizeof(r1), "%s", id_str);
+        }
         byok_gfx_str4x6_n(sx, 13, r1, 20, false);
 
         // Row 2: Altitude + climb/descent indicator
@@ -632,8 +659,8 @@ static void render_board(void) {
     snprintf(hdr, sizeof(hdr), "TRAFFIC %s (%d AC)", s_snap.sector_code, s_snap.count);
     draw_top_strip(hdr, s_snap.wifi_online);
 
-    // Table header (49 chars * 4px = 196px, crisp ATC columns)
-    byok_gfx_str4x6(6, 12, "CALLSIGN TYPE ALT    SPD  HDG  DIST  REG     SQK", false);
+    // Table header (crisp ATC columns with live route!)
+    byok_gfx_str4x6(6, 12, "CALLSIGN TYPE ALT    SPD  HDG  DIST  ROUTE   REG", false);
     byok_gfx_hline(0, 19, BYOK_LCD_W, true);
 
     if (s_snap.count == 0) {
@@ -663,16 +690,27 @@ static void render_board(void) {
             if (a->has_track) snprintf(hdg_b, sizeof(hdg_b), "%03d", (int)lroundf(a->track_deg) % 360);
             else snprintf(hdg_b, sizeof(hdg_b), "---");
 
-            char line[80];
-            snprintf(line, sizeof(line), "%-8.8s %-4.4s %s %3dk %s %5.1fN %-7.7s %-4.4s",
+            char rte_b[12];
+            if (a->orig[0] || a->dest[0]) {
+                snprintf(rte_b, sizeof(rte_b), "%.3s-%.3s",
+                         a->orig[0] ? a->orig : "???",
+                         a->dest[0] ? a->dest : "???");
+            } else if (a->squawk[0]) {
+                snprintf(rte_b, sizeof(rte_b), "Q%-4.4s  ", a->squawk);
+            } else {
+                snprintf(rte_b, sizeof(rte_b), "---    ");
+            }
+
+            char line[88];
+            snprintf(line, sizeof(line), "%-8.8s %-4.4s %s %3dk %s %5.1fN %-7.7s %-7.7s",
                      a->callsign,
                      a->type_code[0] ? a->type_code : "----",
                      alt_b,
                      (int)lroundf(a->gs_kt),
                      hdg_b,
                      a->dist_nm,
-                     a->reg[0] ? a->reg : a->hex,
-                     a->squawk[0] ? a->squawk : "----");
+                     rte_b,
+                     a->reg[0] ? a->reg : a->hex);
 
             bool sel = (idx == s_sel);
             if (sel) {
