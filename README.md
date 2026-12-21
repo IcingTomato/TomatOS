@@ -35,6 +35,9 @@ A custom open-source ESP-IDF firmware suite for the **BYOK ("Bring Your Own Keyb
 - **Pocket Bloomberg Stock & Crypto Ticker (`apps/stock_ticker`)**
   - Four live market views: **Ticker Desk** (bold 9×14 price card, gain/loss pill & dither-filled sparkline), **Full-Screen OHLC K-Line** (hollow bullish / solid bearish candlesticks + MA5), **Watchlist Board** (5-row list with inline mini sparklines), and **Quad + Wall Street Tape** (2×2 live matrix + smooth 25 FPS inverted scrolling ticker tape).
   - Supports US stocks, Hong Kong stocks, China A-shares, global indices, gold, and crypto across `1D / 5D / 1M / 6M` via Yahoo Finance v8 (with automatic Tencent `qt.gtimg.cn` fallback) and custom watchlists in `/sdcard/config/stocks.json`.
+- **Native EPUB / MOBI / TXT E-Book Reader (`apps/ebook_reader`)**
+  - Reads DRM-free `.epub` (native ZIP + ESP32-S3 ROM `tinfl` DEFLATE decompression, OPF spine & NCX chapter TOC), `.mobi`/`.prc` (native PalmDOC LZ77 decompression), and `.txt`/`.md` directly from `/sdcard/books/`.
+  - Full Chinese (21,265 Simplified/Traditional Hanzi + fullwidth punctuation via `/sdcard/fonts/cjk12.bin` & `cjk14.bin` cached in PSRAM) + English word-wrap across 3 font densities (`12px CJK`, `14px Big`, `5×7 Dense`), Dark/Light theme toggle, chapter jump, auto page-turn, and per-book bookmark persistence (`/sdcard/config/reader_state.json`).
 - **Portable SSH-2 VT100 Terminal (`apps/ssh_terminal`)**
   - Full SSH-2 (`libssh2` + mbedTLS in PSRAM) with password, keyboard-interactive, and RSA/ECDSA key auth (`/sdcard/keys/...`), saved profiles (`/sdcard/config/ssh_hosts.json`), and interactive Quick Connect (`user@host:port`).
   - 200-line PSRAM scrollback (`UP`/`DOWN`), 3 live font densities (**`48×11`** default → **`60×13`** → **`40×10`** via `LIGHT` or `Ctrl+]`, auto-sending PTY resize).
@@ -84,6 +87,7 @@ This builds:
 - `sdcard_files/apps/04_WiFi_Analyzer.bin`
 - `sdcard_files/apps/05_Viz1090.bin`
 - `sdcard_files/apps/06_Stock_Ticker.bin`
+- `sdcard_files/apps/07_Ebook_Reader.bin` (generate CJK SD font packs via `python3 apps/ebook_reader/gen_cjk_fonts.py`)
 
 ### 3. (Optional) Patch Your Own Stock Firmware for Seamless Switching
 Generate a patched `Origin FW` image (`LIGHT + EXECUTE` → instant return to TomatOS) from your own 16 MB backup or extracted `factory.bin`:
@@ -123,6 +127,7 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 | **Wi-Fi Analyzer** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Spectrum ↔ Load / AP List → RSSI Tracker / Back |
 | **Viz1090 Radar** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Cycle locked flight / Quick Menu (View·Range·Sector) / Back |
 | **Stock Ticker** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Cycle symbol / Quick Menu (View·1D/5D/1M/6M·Auto Cycle) / Back |
+| **E-Book Reader** | `UP` / `DOWN` / `EXECUTE` / `POWER` | Prev/Next page / Quick Menu (TOC·Font·Theme·Auto) / Bookshelf |
 
 ---
 
@@ -135,7 +140,8 @@ Mount the microSD card (via **TomatOS → `Disk Mode`** or **`Files → Wi-Fi Sh
 │   ├── flip_weather/       # NTP Mechanical Flip Clock + Weather Station SD app
 │   ├── wifi_analyzer/      # Passive 2.4 GHz Wi-Fi Channel Spectrum & RSSI Analyzer SD app
 │   ├── viz1090/            # Live ADS-B Flight Radar Scope (viz1090-style) SD app
-│   └── stock_ticker/       # Live Stock/Crypto Ticker, OHLC K-Line & Wall St Tape SD app
+│   ├── stock_ticker/       # Live Stock/Crypto Ticker, OHLC K-Line & Wall St Tape SD app
+│   └── ebook_reader/       # Native EPUB / MOBI / TXT E-Book Reader (CJK + English) SD app
 ├── components/
 │   └── byok_bsp/           # Shared BSP: UC1611s LCD, fonts, GFX, buttons, SD, Wi-Fi, BLE HID, OTA, USB-Serial
 ├── launcher/               # TomatOS factory launcher, Dino boot anim, File Manager, Web/WebDAV server, Disk Mode

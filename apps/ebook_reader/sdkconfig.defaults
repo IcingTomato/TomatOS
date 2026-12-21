@@ -1,0 +1,8 @@
+# Override relative partition table path (apps/<name> is 2 levels deep)
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
+
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
+
+# Pure offline e-book reader: disable BT for maximum speed & battery life
+CONFIG_BT_ENABLED=n
