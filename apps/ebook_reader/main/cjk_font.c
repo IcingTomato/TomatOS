@@ -207,6 +207,29 @@ static bool is_cjk_or_wide(uint32_t cp) {
            (cp >= 0xFF00 && cp <= 0xFF60);
 }
 
+static bool is_narrow_typo_punct(uint32_t cp) {
+    return (cp >= 0x2018 && cp <= 0x201D); // ‘ ’ ‚ ‛ “ ”
+}
+
+// Compute tight horizontal ink bounds [min_x, max_x] of a BFNT glyph
+static bool glyph_ink_xbounds(const uint16_t *rows, int gh, int gw, int *out_min, int *out_max) {
+    int lo = gw, hi = -1;
+    for (int r = 0; r < gh; r++) {
+        uint16_t bits = rows[r];
+        if (!bits) continue;
+        for (int c = 0; c < gw; c++) {
+            if ((bits >> (15 - c)) & 1) {
+                if (c < lo) lo = c;
+                if (c > hi) hi = c;
+            }
+        }
+    }
+    if (hi < lo) return false;
+    *out_min = lo;
+    *out_max = hi;
+    return true;
+}
+
 // Graceful ASCII fallback for common typographic Unicode punctuation if CJK font missing
 static char unicode_ascii_fallback(uint32_t cp) {
     switch (cp) {
@@ -237,7 +260,19 @@ int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
     }
     const bfnt_pack_t *pk = pick_cjk_pack(mode);
     if (pk && is_cjk_or_wide(cp)) {
-        if (cp >= 0x2018 && cp <= 0x201D) return (pk->glyph_w / 2) + 2;
+        if (is_narrow_typo_punct(cp)) {
+            uint16_t rows[16];
+            int lo = 0, hi = 0;
+            if (lookup_glyph_rows(pk, cp, rows) && glyph_ink_xbounds(rows, pk->glyph_h, pk->glyph_w, &lo, &hi)) {
+                int ink_w = hi - lo + 1;
+                // Opening quotes get 1px left + 1px right margin; closing quotes/apostrophes get 1px right margin
+                return ink_w + ((cp == 0x2018 || cp == 0x201C) ? 2 : 2);
+            }
+            return (cp == 0x2018 || cp == 0x2019) ? 4 : 7;
+        }
+        if (mode == RDR_FONT_TINY_EN && (cp == 0x2013 || cp == 0x2014 || cp == 0x2026)) {
+            return (cp == 0x2026) ? 10 : 7;
+        }
         // 16x16 GB18030 already has built-in 1px right margin; 12x12 Zpix benefits from +1px gap
         return (pk->glyph_w >= 16) ? pk->glyph_w : (pk->glyph_w + 1);
     }
@@ -267,6 +302,42 @@ int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
     if (pk && lookup_glyph_rows(pk, cp, rows)) {
         int gh = pk->glyph_h;
         int gw = pk->glyph_w;
+
+        // Trim empty leading margin on right-aligned curly quotes (‘ ’ “ ”) so opening quotes never collide with the next letter!
+        if (is_narrow_typo_punct(cp)) {
+            int lo = 0, hi = 0;
+            if (glyph_ink_xbounds(rows, gh, gw, &lo, &hi)) {
+                int ink_w = hi - lo + 1;
+                int x_pad = (cp == 0x2018 || cp == 0x201C) ? 1 : 0; // tiny breathing room on left of opening quote
+                int y_off = (mode == RDR_FONT_TINY_EN) ? -1 : 0;    // align neatly with 5x7 cap top
+                for (int r = 0; r < gh; r++) {
+                    uint16_t bits = rows[r];
+                    if (!bits && !invert) continue;
+                    for (int c = lo; c <= hi; c++) {
+                        bool on = ((bits >> (15 - c)) & 1) != 0;
+                        if (invert || on) {
+                            byok_gfx_pixel(x + x_pad + (c - lo), y + y_off + r, invert ? !on : true);
+                        }
+                    }
+                }
+                return ink_w + 2;
+            }
+        }
+
+        // In Compact EN mode, draw em/en dashes and ellipsis centered inside the 9px English row
+        if (mode == RDR_FONT_TINY_EN && (cp == 0x2013 || cp == 0x2014 || cp == 0x2026)) {
+            bool ink = !invert;
+            if (cp == 0x2026) {
+                byok_gfx_fill_rect(x + 1, y + 6, 1, 1, ink);
+                byok_gfx_fill_rect(x + 4, y + 6, 1, 1, ink);
+                byok_gfx_fill_rect(x + 7, y + 6, 1, 1, ink);
+                return 10;
+            } else {
+                byok_gfx_hline(x + 1, y + 4, (cp == 0x2014) ? 5 : 4, ink);
+                return 7;
+            }
+        }
+
         int adv = rdr_char_width(cp, mode);
         for (int r = 0; r < gh; r++) {
             uint16_t bits = rows[r];

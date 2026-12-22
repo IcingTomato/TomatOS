@@ -116,7 +116,14 @@ static bool is_ascii_word_char(uint32_t cp) {
     return (cp >= '0' && cp <= '9') ||
            (cp >= 'A' && cp <= 'Z') ||
            (cp >= 'a' && cp <= 'z') ||
-           cp == '\'' || cp == '-';
+           cp == '\'' || cp == '-' ||
+           cp == '"' || cp == '(' || cp == '[' ||
+           cp == 0x2018 || cp == 0x2019 || cp == 0x201C; // keep opening quotes & apostrophes glued to their word!
+}
+
+static bool needs_cjk_row_height(uint32_t cp) {
+    // General punctuation (0x2000..0x206F: curly quotes, dashes, ellipsis) fits inside Compact EN 9px rows!
+    return cp >= 0x3000;
 }
 
 // Layout one page starting at byte offset `start_off`, returning lines & next page offset
@@ -178,7 +185,7 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
                 }
                 goto finish_line;
             }
-            if (cp >= 0x2000) has_cjk = true;
+            if (needs_cjk_row_height(cp)) has_cjk = true;
             w += cw;
 
             if (cp == ' ' || !is_ascii_word_char(cp)) {
