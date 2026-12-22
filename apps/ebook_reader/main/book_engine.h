@@ -6,8 +6,8 @@
 
 #define BOOKS_DIR           "/sdcard/books"
 #define READER_STATE_PATH   "/sdcard/config/reader_state.json"
-#define BOOK_MAX_CHAPTERS   192
-#define BOOK_MAX_LIST       48
+#define BOOK_MAX_CHAPTERS   1024
+#define BOOK_MAX_LIST       256
 
 typedef enum {
     BOOK_FMT_TXT  = 0,
@@ -16,16 +16,16 @@ typedef enum {
 } book_fmt_t;
 
 typedef struct {
-    char       filename[128];
-    char       path[192];
-    char       display_name[96]; // Cleaned title without extension
+    char       filename[256];      // Relative key from /sdcard/books/ (bookmark key, UTF-8)
+    char       path[320];          // Full SD path (UTF-8)
+    char       display_name[192];  // Cleaned title without .kepub.epub / .epub / .mobi / .txt
     book_fmt_t fmt;
     uint32_t   size_bytes;
 } book_shelf_item_t;
 
 typedef struct {
-    char     title[64];
-    char     zip_path[128];  // EPUB internal entry path
+    char     title[96];
+    char     zip_path[160];  // EPUB internal entry path
     uint32_t byte_start;     // TXT / MOBI uncompressed offset
     uint32_t byte_len;       // TXT / MOBI uncompressed chunk length
 } book_chapter_t;
@@ -33,9 +33,9 @@ typedef struct {
 typedef struct {
     bool            open;
     book_fmt_t      fmt;
-    char            path[192];
-    char            filename[128];
-    char            title[96];
+    char            path[320];
+    char            filename[256];
+    char            title[160];
     char            err_msg[64];
 
     // Chapter table (EPUB spine/TOC, MOBI virtual 64KB chunks, TXT virtual 64KB chunks)
@@ -52,7 +52,7 @@ typedef struct {
     void           *impl;
 } book_doc_t;
 
-// Scan /sdcard/books for .epub, .mobi, .prc, .txt, .md files
+// Recursively scan /sdcard/books (up to 2 folder levels) for .epub, .mobi, .prc, .txt, .md files
 int  book_scan_shelf(book_shelf_item_t *out, int max_items);
 const char *book_fmt_tag(book_fmt_t fmt);
 

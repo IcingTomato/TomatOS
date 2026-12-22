@@ -25,16 +25,32 @@ import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 
 RANGES = [
-    (0x2000, 0x206F),  # General punctuation (— … ‘ ’ “ ” · •)
-    (0x3000, 0x303F),  # CJK symbols & punctuation (、 。 《 》 「 」 【 】)
+    (0x00A0, 0x00FF),  # Latin-1 Supplement (· × ÷ ± ° © ® é è ü ö ñ)
+    (0x0391, 0x03C9),  # Greek letters (Α..Ω α..ω)
+    (0x2000, 0x206F),  # General punctuation (— … ‘ ’ “ ” • ′ ″)
+    (0x2190, 0x2199),  # Arrows (← ↑ → ↓ ↔ ↕)
+    (0x2200, 0x22FF),  # Math operators (− ∞ ∈ ∑ √ ≈ ≠ ≤ ≥ ∧ ∨ ∪ ∩ ⊕ ≡ ∶)
+    (0x2460, 0x2473),  # Circled numbers (①..⑳)
+    (0x2500, 0x25CF),  # Box drawing + geometric shapes (─ │ □ ○ ● ▸)
+    (0x3000, 0x303F),  # CJK symbols & punctuation (、 。 《 》 「 」 『 』)
+    (0x3040, 0x30FF),  # Hiragana & Katakana
     (0x4E00, 0x9FFF),  # CJK Unified Ideographs (20,992 Simplified + Traditional Hanzi)
-    (0xFF00, 0xFF60),  # Fullwidth ASCII variants (！ ， ． ： ； ？ （ ）)
+    (0xFE10, 0xFE6F),  # CJK vertical & small presentation forms
+    (0xFF00, 0xFFEF),  # Fullwidth ASCII & currency (！ ， ： ； （ ） ￥)
 ]
+
+BLANK_CPS = {
+    0x00A0, 0x00AD, 0x3000,
+    *range(0x2000, 0x2010),
+    *range(0x2028, 0x2030),
+    0x205F, 0x2060,
+}
 
 ZPIX_URL = "https://github.com/SolidZORO/zpix-pixel-font/releases/download/v3.3.0/zpix.bdf"
 NISC18030_PATH = "/System/Library/Fonts/Supplemental/NISC18030.ttf"
 FALLBACK_CJK_FONTS = [
     ("/System/Library/Fonts/STHeiti Light.ttc", 0),
+    ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
     ("/System/Library/Fonts/Supplemental/Songti.ttc", 3),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
 ]
@@ -65,6 +81,9 @@ def parse_bdf(path: str, cell_h: int = 12):
                     bw, bh, bx, by = bbx
                     grid = [0] * cell_h
                     top_y = font_ascent - (by + bh)
+                    # Keep bottom-sitting glyphs (like U+FF3F '＿') inside cell_h instead of clipping off the bottom
+                    if bh > 0 and top_y >= cell_h:
+                        top_y = cell_h - bh
                     for r_i, hex_s in enumerate(rows):
                         y = top_y + r_i
                         if 0 <= y < cell_h:
@@ -86,11 +105,15 @@ def parse_bdf(path: str, cell_h: int = 12):
     return glyphs
 
 
-def load_fallback_ttf(size: int):
+def load_fallback_ttfs(size: int):
+    loaded = []
     for p, idx in FALLBACK_CJK_FONTS:
         if os.path.exists(p):
-            return ImageFont.truetype(p, size, index=idx)
-    raise FileNotFoundError("No fallback CJK TTF font found")
+            f = ImageFont.truetype(p, size, index=idx)
+            loaded.append((f, render_ttf_glyph(f, "\uFFFF", size, size - 2)))
+    if not loaded:
+        raise FileNotFoundError("No fallback CJK TTF font found")
+    return loaded
 
 
 def render_ttf_glyph(font, ch: str, size: int, baseline: int):
@@ -107,6 +130,15 @@ def render_ttf_glyph(font, ch: str, size: int, baseline: int):
                 bits |= (1 << (15 - x))
         rows.append(bits)
     return rows
+
+
+def render_from_fallbacks(fallbacks, cp: int, size: int, baseline: int):
+    ch = chr(cp)
+    for f, notdef in fallbacks:
+        rows = render_ttf_glyph(f, ch, size, baseline)
+        if rows != notdef and any(rows):
+            return rows
+    return [0] * size
 
 
 def write_bfnt(out_path: str, size: int, get_rows_fn):
@@ -152,35 +184,39 @@ def build_cjk12(zpix_bdf: str, out_path: str):
         urllib.request.urlretrieve(ZPIX_URL, zpix_bdf)
 
     zpix = parse_bdf(zpix_bdf, cell_h=12)
-    fb12 = load_fallback_ttf(12)
+    fallbacks = load_fallback_ttfs(12)
     hits = 0
 
     def get_rows(cp: int):
         nonlocal hits
+        if cp in BLANK_CPS:
+            return [0] * 12
         g = zpix.get(cp)
-        if g is not None:
+        if g is not None and any(g):
             hits += 1
             return g
-        return render_ttf_glyph(fb12, chr(cp), 12, 10)
+        return render_from_fallbacks(fallbacks, cp, 12, 10)
 
     write_bfnt(out_path, 12, get_rows)
-    print(f"  -> Zpix handcrafted hits: {hits:,} (fallback for rare chars only)")
+    print(f"  -> Zpix handcrafted hits: {hits:,} (fallback for rare/math chars only)")
 
 
 def build_cjk16(out_path: str):
-    fb16 = load_fallback_ttf(16)
+    fallbacks = load_fallback_ttfs(16)
     nisc = ImageFont.truetype(NISC18030_PATH, 16) if os.path.exists(NISC18030_PATH) else None
     notdef = render_ttf_glyph(nisc, "\uFFFF", 16, 14) if nisc else None
     hits = 0
 
     def get_rows(cp: int):
         nonlocal hits
+        if cp in BLANK_CPS:
+            return [0] * 16
         if nisc is not None and 0x4E00 <= cp <= 0x9FFF:
             rows = render_ttf_glyph(nisc, chr(cp), 16, 14)
-            if rows != notdef:
+            if rows != notdef and any(rows):
                 hits += 1
                 return rows
-        return render_ttf_glyph(fb16, chr(cp), 16, 14)
+        return render_from_fallbacks(fallbacks, cp, 16, 14)
 
     write_bfnt(out_path, 16, get_rows)
     print(f"  -> GB18030 Bitmap 16x16 handcrafted hits: {hits:,}")

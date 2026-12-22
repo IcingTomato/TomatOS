@@ -4,5 +4,10 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
 
+# Native UTF-8 FAT32 Long File Name support (Simplified & Traditional Chinese filenames)
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_API_ENCODING_UTF_8=y
+
 # Pure offline e-book reader: disable BT for maximum speed & battery life
 CONFIG_BT_ENABLED=n

@@ -4,13 +4,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 
 static const char *TAG = "cjk_font";
 
-#define MAX_FONT_RANGES 8
+#define MAX_FONT_RANGES 16
 
 typedef struct {
     uint32_t cp_start;
@@ -26,20 +27,36 @@ typedef struct {
     uint32_t     num_ranges;
     uint32_t     data_offset;
     bfnt_range_t ranges[MAX_FONT_RANGES];
-    uint8_t     *ram_data;     // Full font bitmap data cached in PSRAM (O(1) instant lookup!)
+    uint8_t     *ram_data;     // Full font bitmap table cached in PSRAM (O(1) instant lookup)
     size_t       ram_size;
-    FILE        *sd_fp;        // Fallback file handle if PSRAM was unavailable
+    FILE        *sd_fp;        // Fallback file handle if PSRAM was tight
 } bfnt_pack_t;
 
-static bfnt_pack_t s_f12;
-static bfnt_pack_t s_fbig; // 16x16 GB18030 Bitmap (falls back to legacy cjk14.bin if present)
+// Single-slot active PSRAM cache: keeps only 12px (~536 KB) OR 16px (~715 KB) resident,
+// freeing +650-715 KB PSRAM for huge EPUB chapters!
+static bfnt_pack_t s_pack;
+static int         s_active_slot = 0; // 0=none, 12=cjk12, 16=cjk16/cjk14
+static bool        s_has_12      = false;
+static bool        s_has_16      = false;
+static bool        s_has_14      = false;
 
 static uint32_t rd_u32le(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static bool load_pack(bfnt_pack_t *pk, const char *path) {
+static bool file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 16;
+}
+
+static void unload_pack(bfnt_pack_t *pk) {
+    if (pk->ram_data) free(pk->ram_data);
+    if (pk->sd_fp) fclose(pk->sd_fp);
     memset(pk, 0, sizeof(*pk));
+}
+
+static bool load_pack(bfnt_pack_t *pk, const char *path) {
+    unload_pack(pk);
     FILE *f = fopen(path, "rb");
     if (!f) {
         ESP_LOGW(TAG, "Font pack not found: %s", path);
@@ -82,7 +99,7 @@ static bool load_pack(bfnt_pack_t *pk, const char *path) {
     }
     size_t data_sz = (size_t)(total_sz - (long)pk->data_offset);
 
-    // Load entire bitmap table into 2 MB PSRAM so page flips are 100% RAM-speed (<1ms!)
+    // Load entire bitmap table into 2 MB PSRAM so page flips are 100% RAM-speed (<1ms)
     uint8_t *mem = heap_caps_malloc(data_sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (mem) {
         fseek(f, (long)pk->data_offset, SEEK_SET);
@@ -91,8 +108,9 @@ static bool load_pack(bfnt_pack_t *pk, const char *path) {
             pk->ram_size = data_sz;
             fclose(f);
             pk->loaded = true;
-            ESP_LOGI(TAG, "Loaded %s into PSRAM (%u KB, %dx%d)",
-                     path, (unsigned)(data_sz / 1024), pk->glyph_w, pk->glyph_h);
+            ESP_LOGI(TAG, "Loaded %s into PSRAM (%u KB, %dx%d, %lu ranges)",
+                     path, (unsigned)(data_sz / 1024), pk->glyph_w, pk->glyph_h,
+                     (unsigned long)pk->num_ranges);
             return true;
         }
         free(mem);
@@ -105,40 +123,73 @@ static bool load_pack(bfnt_pack_t *pk, const char *path) {
     return true;
 }
 
-static void unload_pack(bfnt_pack_t *pk) {
-    if (pk->ram_data) free(pk->ram_data);
-    if (pk->sd_fp) fclose(pk->sd_fp);
-    memset(pk, 0, sizeof(*pk));
+static const bfnt_pack_t *ensure_slot(int slot) {
+    if (slot != 12 && slot != 16) return NULL;
+    if (s_pack.loaded && s_active_slot == slot) return &s_pack;
+    if (!byok_sd_is_mounted()) return NULL;
+
+    unload_pack(&s_pack);
+    s_active_slot = 0;
+
+    bool ok = false;
+    if (slot == 12 && s_has_12) {
+        ok = load_pack(&s_pack, "/sdcard/fonts/cjk12.bin");
+    } else if (slot == 16) {
+        if (s_has_16) ok = load_pack(&s_pack, "/sdcard/fonts/cjk16.bin");
+        if (!ok && s_has_14) ok = load_pack(&s_pack, "/sdcard/fonts/cjk14.bin");
+    }
+    if (ok) {
+        s_active_slot = slot;
+        return &s_pack;
+    }
+    return NULL;
 }
 
 void cjk_font_init(void) {
+    unload_pack(&s_pack);
+    s_active_slot = 0;
+    s_has_12 = s_has_16 = s_has_14 = false;
     if (!byok_sd_is_mounted()) return;
-    load_pack(&s_f12, "/sdcard/fonts/cjk12.bin");
-    if (!load_pack(&s_fbig, "/sdcard/fonts/cjk16.bin")) {
-        load_pack(&s_fbig, "/sdcard/fonts/cjk14.bin");
-    }
+
+    s_has_12 = file_exists("/sdcard/fonts/cjk12.bin");
+    s_has_16 = file_exists("/sdcard/fonts/cjk16.bin");
+    s_has_14 = file_exists("/sdcard/fonts/cjk14.bin");
+
+    // Preload 12px pack for instant bookshelf & Compact/Zpix rendering
+    if (s_has_12) ensure_slot(12);
+    else if (s_has_16 || s_has_14) ensure_slot(16);
 }
 
 void cjk_font_deinit(void) {
-    unload_pack(&s_f12);
-    unload_pack(&s_fbig);
+    unload_pack(&s_pack);
+    s_active_slot = 0;
+    s_has_12 = s_has_16 = s_has_14 = false;
 }
 
 bool cjk_font_has_size(int px) {
-    if (px == 12) return s_f12.loaded;
-    if (px == 16 || px == 14) return s_fbig.loaded;
+    if (px == 12) return s_has_12;
+    if (px == 16 || px == 14) return s_has_16 || s_has_14;
     return false;
 }
 
 static const bfnt_pack_t *pick_cjk_pack(rdr_font_mode_t mode) {
     if (mode == RDR_FONT_LARGE) {
-        if (s_fbig.loaded) return &s_fbig;
-        if (s_f12.loaded) return &s_f12;
+        if (s_has_16 || s_has_14) return ensure_slot(16);
+        if (s_has_12) return ensure_slot(12);
     } else {
-        if (s_f12.loaded) return &s_f12;
-        if (s_fbig.loaded) return &s_fbig;
+        if (s_has_12) return ensure_slot(12);
+        if (s_has_16 || s_has_14) return ensure_slot(16);
     }
     return NULL;
+}
+
+static bool pack_has_cp(const bfnt_pack_t *pk, uint32_t cp) {
+    if (!pk || !pk->loaded) return false;
+    for (uint32_t i = 0; i < pk->num_ranges; i++) {
+        uint32_t s = pk->ranges[i].cp_start;
+        if (cp >= s && cp < s + pk->ranges[i].cp_count) return true;
+    }
+    return false;
 }
 
 static bool lookup_glyph_rows(const bfnt_pack_t *pk, uint32_t cp, uint16_t *out_rows) {
@@ -200,15 +251,70 @@ uint32_t utf8_next(const char **p, const char *end) {
     return '?';
 }
 
-static bool is_cjk_or_wide(uint32_t cp) {
-    return (cp >= 0x2000 && cp <= 0x206F) ||
-           (cp >= 0x3000 && cp <= 0x303F) ||
-           (cp >= 0x4E00 && cp <= 0x9FFF) ||
-           (cp >= 0xFF00 && cp <= 0xFF60);
+// Normalize Traditional Chinese vertical presentation forms, small CJK variants, and Unicode spaces
+// so vertical-authored Traditional Chinese EPUBs read naturally horizontally!
+static uint32_t normalize_cp(uint32_t cp) {
+    // Invisible zero-width / formatting controls
+    if ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+        cp == 0x2060 || cp == 0xFEFF || cp == 0x00AD) {
+        return 0;
+    }
+    // Non-breaking & typographic spaces -> regular space
+    if (cp == 0x00A0 || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x202F || cp == 0x205F) {
+        return ' ';
+    }
+    if (cp == 0x2010 || cp == 0x2011) return '-';
+
+    // Vertical presentation forms (U+FE10..U+FE19, U+FE30..U+FE48) & Small forms (U+FE50..U+FE6B)
+    switch (cp) {
+        case 0xFE10: case 0xFE50: return 0xFF0C; // ，
+        case 0xFE11: case 0xFE51: return 0x3001; // 、
+        case 0xFE12: case 0xFE52: return 0x3002; // 。
+        case 0xFE13: case 0xFE30: case 0xFE55: return 0xFF1A; // ：
+        case 0xFE14: case 0xFE54: return 0xFF1B; // ；
+        case 0xFE15: case 0xFE57: return 0xFF01; // ！
+        case 0xFE16: case 0xFE56: return 0xFF1F; // ？
+        case 0xFE17: return 0x3016; // 〖
+        case 0xFE18: return 0x3017; // 〗
+        case 0xFE19: return 0x2026; // …
+        case 0xFE31: case 0xFE32: case 0xFE58: return 0x2014; // —
+        case 0xFE33: case 0xFE34: return '_';
+        case 0xFE35: case 0xFE59: return 0xFF08; // （
+        case 0xFE36: case 0xFE5A: return 0xFF09; // ）
+        case 0xFE37: case 0xFE5B: return 0xFF5B; // ｛
+        case 0xFE38: case 0xFE5C: return 0xFF5D; // ｝
+        case 0xFE39: case 0xFE5D: return 0x3014; // 〔
+        case 0xFE3A: case 0xFE5E: return 0x3015; // 〕
+        case 0xFE3B: return 0x3010; // 【
+        case 0xFE3C: return 0x3011; // 】
+        case 0xFE3D: return 0x300A; // 《
+        case 0xFE3E: return 0x300B; // 》
+        case 0xFE3F: return 0x3008; // 〈
+        case 0xFE40: return 0x3009; // 〉
+        case 0xFE41: return 0x300C; // 「
+        case 0xFE42: return 0x300D; // 」
+        case 0xFE43: return 0x300E; // 『
+        case 0xFE44: return 0x300F; // 』
+        case 0xFE47: return 0xFF3B; // ［
+        case 0xFE48: return 0xFF3D; // ］
+        case 0xFE62: return '+';
+        case 0xFE63: return '-';
+        case 0xFE64: return '<';
+        case 0xFE65: return '>';
+        case 0xFE66: return '=';
+        case 0xFE69: return '$';
+        case 0xFE6A: return '%';
+        default: return cp;
+    }
 }
 
-static bool is_narrow_typo_punct(uint32_t cp) {
-    return (cp >= 0x2018 && cp <= 0x201D); // ‘ ’ ‚ ‛ “ ”
+// Proportional / narrow symbols inside BFNT packs that look much crisper with tight ink-trimmed advance
+static bool is_proportional_bfnt_cp(uint32_t cp) {
+    return (cp >= 0x00A1 && cp <= 0x00FF) || // Latin-1 Supplement (· × ÷ ± ° é è ü ö)
+           (cp >= 0x0391 && cp <= 0x03C9) || // Greek (α β γ θ λ μ π σ Σ Ω)
+           (cp >= 0x2018 && cp <= 0x201D) || // Curly quotes (‘ ’ “ ”)
+           (cp >= 0x2190 && cp <= 0x2199) || // Arrows (← ↑ → ↓)
+           (cp >= 0x2200 && cp <= 0x22FF);   // Math operators (− ≤ ≥ ∞ ∈ ∑ ⊕ ≡ ∶)
 }
 
 // Compute tight horizontal ink bounds [min_x, max_x] of a BFNT glyph
@@ -234,10 +340,11 @@ static bool glyph_ink_xbounds(const uint16_t *rows, int gh, int gw, int *out_min
 static char unicode_ascii_fallback(uint32_t cp) {
     switch (cp) {
         case 0x00A0: return ' ';
-        case 0x2013: case 0x2014: case 0x2015: return '-';
+        case 0x00B7: case 0x2022: case 0x30FB: return '.';
+        case 0x00D7: return 'x';
+        case 0x2013: case 0x2014: case 0x2015: case 0x2212: return '-';
         case 0x2018: case 0x2019: return '\'';
         case 0x201C: case 0x201D: return '"';
-        case 0x2022: case 0x00B7: return '.';
         case 0x2026: return '.';
         case 0x3000: return ' ';
         default: return 0;
@@ -246,27 +353,32 @@ static char unicode_ascii_fallback(uint32_t cp) {
 
 int rdr_line_height(rdr_font_mode_t mode) {
     switch (mode) {
-        case RDR_FONT_LARGE:   return s_fbig.loaded && s_fbig.glyph_h >= 16 ? 17 : 16; // 4 crisp lines in 68px area
+        case RDR_FONT_LARGE:   return s_has_16 ? 17 : 16; // 4 crisp lines in 68px area
         case RDR_FONT_TINY_EN: return 9;  // 7 airy English lines (CJK rows auto-expand to 13px)
         default:               return 13; // 5 crisp Zpix 12x12 CJK lines in 66px area
     }
 }
 
 int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
+    cp = normalize_cp(cp);
+    if (cp == 0) return 0;
+
     if (cp < 0x80) {
         if (mode == RDR_FONT_LARGE) return 8;
         if (mode == RDR_FONT_TINY_EN) return 6; // 5px glyph + guaranteed 1px breathing gap
         return 6;
     }
     const bfnt_pack_t *pk = pick_cjk_pack(mode);
-    if (pk && is_cjk_or_wide(cp)) {
-        if (is_narrow_typo_punct(cp)) {
+    if (pk && pack_has_cp(pk, cp)) {
+        if (is_proportional_bfnt_cp(cp)) {
             uint16_t rows[16];
             int lo = 0, hi = 0;
             if (lookup_glyph_rows(pk, cp, rows) && glyph_ink_xbounds(rows, pk->glyph_h, pk->glyph_w, &lo, &hi)) {
                 int ink_w = hi - lo + 1;
-                // Opening quotes get 1px left + 1px right margin; closing quotes/apostrophes get 1px right margin
-                return ink_w + ((cp == 0x2018 || cp == 0x201C) ? 2 : 2);
+                int adv = ink_w + 2;
+                if (adv < 4) adv = 4;
+                if (adv > pk->glyph_w) adv = pk->glyph_w;
+                return adv;
             }
             return (cp == 0x2018 || cp == 0x2019) ? 4 : 7;
         }
@@ -283,6 +395,9 @@ int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
 }
 
 int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
+    cp = normalize_cp(cp);
+    if (cp == 0) return 0;
+
     if (cp < 0x80) {
         char c = (cp >= 32 && cp <= 126) ? (char)cp : ' ';
         if (mode == RDR_FONT_LARGE) {
@@ -303,24 +418,32 @@ int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
         int gh = pk->glyph_h;
         int gw = pk->glyph_w;
 
-        // Trim empty leading margin on right-aligned curly quotes (‘ ’ “ ”) so opening quotes never collide with the next letter!
-        if (is_narrow_typo_punct(cp)) {
+        // Trim leading empty margin on proportional glyphs (curly quotes, Latin-1, Greek, arrows, math)
+        if (is_proportional_bfnt_cp(cp)) {
             int lo = 0, hi = 0;
             if (glyph_ink_xbounds(rows, gh, gw, &lo, &hi)) {
                 int ink_w = hi - lo + 1;
-                int x_pad = (cp == 0x2018 || cp == 0x201C) ? 1 : 0; // tiny breathing room on left of opening quote
-                int y_off = (mode == RDR_FONT_TINY_EN) ? -1 : 0;    // align neatly with 5x7 cap top
+                int adv = ink_w + 2;
+                if (adv < 4) adv = 4;
+                if (adv > gw) adv = gw;
+                int x_pad = (cp == 0x2018 || cp == 0x201C || cp == 0x00B7 || cp >= 0x2190) ? 1 : 0;
+                int y_off = 0;
+                if (mode == RDR_FONT_TINY_EN) {
+                    y_off = (cp >= 0x2018 && cp <= 0x201D) ? -1 : -2;
+                }
                 for (int r = 0; r < gh; r++) {
                     uint16_t bits = rows[r];
                     if (!bits && !invert) continue;
+                    int py = y + y_off + r;
+                    if (py < 0) continue;
                     for (int c = lo; c <= hi; c++) {
                         bool on = ((bits >> (15 - c)) & 1) != 0;
                         if (invert || on) {
-                            byok_gfx_pixel(x + x_pad + (c - lo), y + y_off + r, invert ? !on : true);
+                            byok_gfx_pixel(x + x_pad + (c - lo), py, invert ? !on : true);
                         }
                     }
                 }
-                return ink_w + 2;
+                return adv;
             }
         }
 
@@ -367,14 +490,45 @@ int rdr_draw_utf8_max(int x, int y, const char *s, int max_x, rdr_font_mode_t mo
     const char *end = s + strlen(s);
     int cx = x;
     while (p < end) {
-        const char *prev = p;
         uint32_t cp = utf8_next(&p, end);
         if (cp == 0 || cp == '\n' || cp == '\r') break;
         int adv = rdr_char_width(cp, mode);
         if (cx + adv > max_x) break;
         rdr_draw_cp(cx, y, cp, mode, invert);
         cx += adv;
-        (void)prev;
     }
     return cx;
+}
+
+int rdr_draw_utf8_ellip(int x, int y, const char *s, int max_x, rdr_font_mode_t mode, bool invert) {
+    if (!s) return x;
+    const char *p = s;
+    const char *end = s + strlen(s);
+
+    // Quick measure to see if whole string fits inside [x, max_x]
+    int total_w = 0;
+    const char *mp = p;
+    bool overflow = false;
+    while (mp < end) {
+        uint32_t cp = utf8_next(&mp, end);
+        if (cp == 0 || cp == '\n' || cp == '\r') break;
+        total_w += rdr_char_width(cp, mode);
+        if (x + total_w > max_x) {
+            overflow = true;
+            break;
+        }
+    }
+    if (!overflow) {
+        return rdr_draw_utf8_max(x, y, s, max_x, mode, invert);
+    }
+
+    int ellip_w = 8;
+    int lim_x = max_x - ellip_w;
+    if (lim_x < x) lim_x = x;
+    int cx = rdr_draw_utf8_max(x, y, s, lim_x, mode, invert);
+    bool ink = !invert;
+    byok_gfx_fill_rect(cx + 1, y + 8, 1, 2, ink);
+    byok_gfx_fill_rect(cx + 4, y + 8, 1, 2, ink);
+    byok_gfx_fill_rect(cx + 7, y + 8, 1, 2, ink);
+    return cx + ellip_w;
 }

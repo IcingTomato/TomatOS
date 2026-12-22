@@ -32,7 +32,7 @@ static const char *TAG = "ebook_reader";
 #define READ_Y0          1
 #define READ_Y1          69
 #define MAX_LINES_PAGE   10
-#define MAX_PAGE_STARTS  4096
+#define MAX_PAGE_STARTS  8192
 
 typedef enum {
     UI_SHELF = 0,
@@ -50,7 +50,7 @@ typedef struct {
 static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN"};
 static const int   AUTO_STEPS[4]              = {0, 6, 12, 25};
 
-static book_shelf_item_t   s_shelf[BOOK_MAX_LIST];
+static book_shelf_item_t  *s_shelf        = NULL;
 static int                 s_shelf_cnt    = 0;
 static int                 s_shelf_sel    = 0;
 static int                 s_shelf_scroll = 0;
@@ -122,8 +122,9 @@ static bool is_ascii_word_char(uint32_t cp) {
 }
 
 static bool needs_cjk_row_height(uint32_t cp) {
-    // General punctuation (0x2000..0x206F: curly quotes, dashes, ellipsis) fits inside Compact EN 9px rows!
-    return cp >= 0x3000;
+    // Latin-1, Greek, curly quotes, dashes, arrows, and math fit inside Compact EN 9px rows;
+    // circled numbers, box-drawing, Kana, CJK punctuation, and Hanzi expand row cleanly to 13px.
+    return cp >= 0x2460;
 }
 
 // Layout one page starting at byte offset `start_off`, returning lines & next page offset
@@ -265,9 +266,14 @@ static void draw_top_strip(const char *left) {
 static void render_shelf(void) {
     byok_gfx_clear(true);
 
-    char hdr[48];
-    snprintf(hdr, sizeof(hdr), "BOOKS (%d)%s", s_shelf_cnt,
-             cjk_font_has_size(12) ? "" : "  [NO CJK FONT]");
+    char hdr[64];
+    if (s_shelf_cnt > 0) {
+        snprintf(hdr, sizeof(hdr), "BOOKS (%d/%d)%s", s_shelf_sel + 1, s_shelf_cnt,
+                 cjk_font_has_size(12) ? "" : " [NO CJK]");
+    } else {
+        snprintf(hdr, sizeof(hdr), "BOOKS (0)%s",
+                 cjk_font_has_size(12) ? "" : " [NO CJK]");
+    }
     draw_top_strip(hdr);
 
     if (s_shelf_cnt == 0) {
@@ -300,8 +306,8 @@ static void render_shelf(void) {
                 byok_gfx_str4x6(fx + 2, y + 3, ftag, false);
             }
 
-            // Render Chinese/English book title cleanly using 12px CJK font!
-            rdr_draw_utf8_max(sel ? 8 : 6, y, b->display_name, fx - 5, RDR_FONT_COMPACT, false);
+            // Render Simplified/Traditional Chinese & English title cleanly using 12px Zpix font
+            rdr_draw_utf8_ellip(sel ? 8 : 6, y, b->display_name, fx - 5, RDR_FONT_COMPACT, false);
         }
         byok_gfx_scrollbar(236, 13, 54, s_shelf_cnt, vis, s_shelf_scroll);
     }
@@ -430,7 +436,7 @@ static void render_toc(void) {
             byok_gfx_fill_rect(212, y + 2, 18, 8, true);
             byok_gfx_str4x6(214, y + 3, "NOW", true);
         }
-        rdr_draw_utf8_max(sel ? 8 : 6, y, s_doc.chapters[idx].title, cur ? 208 : 232, RDR_FONT_COMPACT, false);
+        rdr_draw_utf8_ellip(sel ? 8 : 6, y, s_doc.chapters[idx].title, cur ? 208 : 232, RDR_FONT_COMPACT, false);
     }
 
     byok_gfx_scrollbar(236, 13, 54, s_doc.chapter_count, vis, s_toc_scroll);
@@ -456,7 +462,7 @@ static void show_loading_banner(const char *msg) {
 }
 
 static void open_selected_book(void) {
-    if (s_shelf_sel < 0 || s_shelf_sel >= s_shelf_cnt) return;
+    if (!s_shelf || s_shelf_sel < 0 || s_shelf_sel >= s_shelf_cnt) return;
     const book_shelf_item_t *b = &s_shelf[s_shelf_sel];
     show_loading_banner("Opening book...");
 
@@ -523,6 +529,8 @@ static void stop_and_exit(bool power_off) {
     cjk_font_deinit();
     free(s_pages);
     s_pages = NULL;
+    free(s_shelf);
+    s_shelf = NULL;
     byok_sd_unmount();
     if (power_off) byok_power_off();
     else byok_return_to_launcher();
@@ -554,7 +562,9 @@ void app_main(void) {
     show_loading_banner("Loading CJK fonts & shelf...");
     byok_sd_mount();
     cjk_font_init();
-    s_shelf_cnt = book_scan_shelf(s_shelf, BOOK_MAX_LIST);
+    s_shelf = heap_caps_calloc(BOOK_MAX_LIST, sizeof(book_shelf_item_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_shelf) s_shelf = calloc(BOOK_MAX_LIST, sizeof(book_shelf_item_t));
+    s_shelf_cnt = s_shelf ? book_scan_shelf(s_shelf, BOOK_MAX_LIST) : 0;
 
     s_batt_pct = byok_power_battery_pct();
     s_chg = byok_power_charge_state();
