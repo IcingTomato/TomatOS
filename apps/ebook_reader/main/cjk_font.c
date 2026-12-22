@@ -222,7 +222,7 @@ static char unicode_ascii_fallback(uint32_t cp) {
 int rdr_line_height(rdr_font_mode_t mode) {
     switch (mode) {
         case RDR_FONT_LARGE:   return 16; // 4 crisp lines in 66px reading area
-        case RDR_FONT_TINY_EN: return 8;  // 8 dense English lines in 66px reading area
+        case RDR_FONT_TINY_EN: return 9;  // 7 airy English lines (with 2px line gap); CJK rows auto-expand to 13px
         default:               return 13; // 5 crisp CJK lines in 66px reading area
     }
 }
@@ -230,7 +230,7 @@ int rdr_line_height(rdr_font_mode_t mode) {
 int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
     if (cp < 0x80) {
         if (mode == RDR_FONT_LARGE) return 7;
-        if (mode == RDR_FONT_TINY_EN) return 5;
+        if (mode == RDR_FONT_TINY_EN) return 6; // 5px glyph + guaranteed 1px breathing gap (M/W/m/w never collide!)
         return 6;
     }
     const bfnt_pack_t *pk = pick_cjk_pack(mode);
@@ -252,8 +252,8 @@ int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
             byok_gfx_char7x12(x, y + 1, c, invert);
             return 7;
         } else if (mode == RDR_FONT_TINY_EN) {
-            byok_gfx_char5x7(x, y, c, invert);
-            return 5;
+            byok_gfx_char5x7(x, y + 1, c, invert);
+            return 6;
         } else {
             byok_gfx_char6x8(x, y + 2, c, invert);
             return 6;
@@ -266,14 +266,12 @@ int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
         int gh = pk->glyph_h;
         int gw = pk->glyph_w;
         int adv = rdr_char_width(cp, mode);
-        // Align baseline nicely when 12px CJK appears in TINY_EN or 14px in LARGE
-        int y_off = (mode == RDR_FONT_TINY_EN && gh > 8) ? -2 : 0;
         for (int r = 0; r < gh; r++) {
             uint16_t bits = rows[r];
             for (int c = 0; c < gw; c++) {
                 bool on = ((bits >> (15 - c)) & 1) != 0;
                 if (invert || on) {
-                    byok_gfx_pixel(x + c, y + y_off + r, invert ? !on : true);
+                    byok_gfx_pixel(x + c, y + r, invert ? !on : true);
                 }
             }
         }

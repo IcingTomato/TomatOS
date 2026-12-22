@@ -43,9 +43,11 @@ typedef enum {
 typedef struct {
     size_t start;
     size_t end;
+    int    y;
+    int    h;
 } line_span_t;
 
-static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px CJK", "14px Big", "5x7 Dense"};
+static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px CJK", "14px Big", "Compact EN"};
 static const int   AUTO_STEPS[4]              = {0, 6, 12, 25};
 
 static book_shelf_item_t   s_shelf[BOOK_MAX_LIST];
@@ -118,29 +120,30 @@ static bool is_ascii_word_char(uint32_t cp) {
 }
 
 // Layout one page starting at byte offset `start_off`, returning lines & next page offset
+// Uses dynamic per-line height so mixed CJK rows in Compact EN mode auto-expand to 13px (zero vertical overlap!)
 static size_t layout_page(const char *buf, size_t len, size_t start_off,
                           rdr_font_mode_t mode, line_span_t *out_lines, int *out_n) {
-    int lh = rdr_line_height(mode);
-    int max_lines = (READ_Y1 - READ_Y0) / lh;
-    if (max_lines < 1) max_lines = 1;
-    if (max_lines > MAX_LINES_PAGE) max_lines = MAX_LINES_PAGE;
+    int base_lh = rdr_line_height(mode);
     const int max_w = READ_X1 - READ_X0;
 
     const char *base = buf;
     const char *end  = buf + len;
     const char *p    = buf + start_off;
     int nlines = 0;
+    int cur_y  = READ_Y0;
 
     // Skip stray leading blank lines at very top of a page
     while (p < end && (*p == '\n' || *p == '\r')) p++;
 
-    while (p < end && nlines < max_lines) {
+    while (p < end && nlines < MAX_LINES_PAGE && (cur_y + base_lh) <= READ_Y1) {
         // Trim leading ASCII spaces on wrapped continuation lines (preserve CJK fullwidth indent \u3000!)
         while (p < end && *p == ' ') p++;
         if (p >= end) break;
         if (*p == '\n') {
-            // Intentional blank paragraph line
-            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base)};
+            int bh = (mode == RDR_FONT_TINY_EN) ? 6 : (base_lh / 2 + 2);
+            if (cur_y + bh > READ_Y1) break;
+            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base), cur_y, bh};
+            cur_y += bh;
             nlines++;
             p++;
             continue;
@@ -148,51 +151,52 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
 
         const char *lstart = p;
         const char *last_break = NULL;
+        const char *lend = p;
         int w = 0;
+        bool has_cjk = false;
 
         while (p < end) {
             const char *cur_pos = p;
             uint32_t cp = utf8_next(&p, end);
             if (cp == 0 || cp == '\n') {
-                last_break = NULL; // natural line end
-                if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(cur_pos - base)};
-                nlines++;
-                goto next_line;
+                lend = cur_pos;
+                goto finish_line;
             }
             if (cp == '\r') continue;
 
             int cw = rdr_char_width(cp, mode);
             if (w + cw > max_w) {
                 if (last_break && last_break > lstart) {
-                    if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(last_break - base)};
+                    lend = last_break;
                     p = last_break;
                     while (p < end && *p == ' ') p++;
+                } else if (cur_pos == lstart) {
+                    lend = p;
                 } else {
-                    if (cur_pos == lstart) {
-                        // Force at least one character to guarantee forward progress
-                        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(p - base)};
-                    } else {
-                        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(cur_pos - base)};
-                        p = cur_pos;
-                    }
+                    lend = cur_pos;
+                    p = cur_pos;
                 }
-                nlines++;
-                goto next_line;
+                goto finish_line;
             }
+            if (cp >= 0x2000) has_cjk = true;
             w += cw;
 
-            // Good wrap breakpoints: after ASCII space, or after any non-word / CJK glyph
             if (cp == ' ' || !is_ascii_word_char(cp)) {
                 last_break = p;
             }
         }
+        lend = p;
 
-        // Reached end of chapter buffer mid-line
-        if (p > lstart) {
-            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(p - base)};
-            nlines++;
+    finish_line:;
+        int row_h = (mode == RDR_FONT_TINY_EN && has_cjk) ? 13 : base_lh;
+        if (cur_y + row_h > READ_Y1 && nlines > 0) {
+            // Line doesn't fit on this page after CJK height expansion: rewind to start of this line!
+            p = lstart;
+            break;
         }
-    next_line:;
+        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(lend - base), cur_y, row_h};
+        cur_y += row_h;
+        nlines++;
     }
 
     if (out_n) *out_n = nlines;
@@ -334,9 +338,8 @@ static void render_read(void) {
         int nlines = 0;
         layout_page(s_doc.text_buf, s_doc.text_len, s_doc.cur_offset, s_font, lines, &nlines);
 
-        int lh = rdr_line_height(s_font);
         for (int i = 0; i < nlines; i++) {
-            int y = READ_Y0 + i * lh;
+            int y = lines[i].y;
             const char *p   = s_doc.text_buf + lines[i].start;
             const char *end = s_doc.text_buf + lines[i].end;
             int cx = READ_X0;
@@ -345,7 +348,9 @@ static void render_read(void) {
                 if (cp == 0 || cp == '\n' || cp == '\r') break;
                 int adv = rdr_char_width(cp, s_font);
                 if (cx + adv > READ_X1) break;
-                rdr_draw_cp(cx, y, cp, s_font, false);
+                // Vertically align 5x7 ASCII slightly lower when sharing a 13px row with 12x12 CJK
+                int dy = (s_font == RDR_FONT_TINY_EN && lines[i].h >= 13 && cp < 0x80) ? 2 : 0;
+                rdr_draw_cp(cx, y + dy, cp, s_font, false);
                 cx += adv;
             }
         }
