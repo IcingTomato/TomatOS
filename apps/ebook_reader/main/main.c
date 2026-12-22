@@ -29,8 +29,8 @@ static const char *TAG = "ebook_reader";
 #define NVS_NS           "byok_rdr"
 #define READ_X0          4
 #define READ_X1          236
-#define READ_Y0          2
-#define READ_Y1          68
+#define READ_Y0          1
+#define READ_Y1          69
 #define MAX_LINES_PAGE   10
 #define MAX_PAGE_STARTS  4096
 
@@ -47,7 +47,7 @@ typedef struct {
     int    h;
 } line_span_t;
 
-static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px CJK", "14px Big", "Compact EN"};
+static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN"};
 static const int   AUTO_STEPS[4]              = {0, 6, 12, 25};
 
 static book_shelf_item_t   s_shelf[BOOK_MAX_LIST];
@@ -555,8 +555,8 @@ void app_main(void) {
     s_last_save_ms = s_last_batt_ms;
     s_last_turn_ms = s_last_batt_ms;
 
-    ESP_LOGI(TAG, "E-Book Reader ready (%d books, cjk12=%d cjk14=%d)",
-             s_shelf_cnt, cjk_font_has_size(12), cjk_font_has_size(14));
+    ESP_LOGI(TAG, "E-Book Reader ready (%d books, cjk12=%d cjk16=%d)",
+             s_shelf_cnt, cjk_font_has_size(12), cjk_font_has_size(16));
     render_current();
 
     for (;;) {

@@ -32,7 +32,7 @@ typedef struct {
 } bfnt_pack_t;
 
 static bfnt_pack_t s_f12;
-static bfnt_pack_t s_f14;
+static bfnt_pack_t s_fbig; // 16x16 GB18030 Bitmap (falls back to legacy cjk14.bin if present)
 
 static uint32_t rd_u32le(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -114,27 +114,29 @@ static void unload_pack(bfnt_pack_t *pk) {
 void cjk_font_init(void) {
     if (!byok_sd_is_mounted()) return;
     load_pack(&s_f12, "/sdcard/fonts/cjk12.bin");
-    load_pack(&s_f14, "/sdcard/fonts/cjk14.bin");
+    if (!load_pack(&s_fbig, "/sdcard/fonts/cjk16.bin")) {
+        load_pack(&s_fbig, "/sdcard/fonts/cjk14.bin");
+    }
 }
 
 void cjk_font_deinit(void) {
     unload_pack(&s_f12);
-    unload_pack(&s_f14);
+    unload_pack(&s_fbig);
 }
 
 bool cjk_font_has_size(int px) {
     if (px == 12) return s_f12.loaded;
-    if (px == 14) return s_f14.loaded;
+    if (px == 16 || px == 14) return s_fbig.loaded;
     return false;
 }
 
 static const bfnt_pack_t *pick_cjk_pack(rdr_font_mode_t mode) {
     if (mode == RDR_FONT_LARGE) {
-        if (s_f14.loaded) return &s_f14;
+        if (s_fbig.loaded) return &s_fbig;
         if (s_f12.loaded) return &s_f12;
     } else {
         if (s_f12.loaded) return &s_f12;
-        if (s_f14.loaded) return &s_f14;
+        if (s_fbig.loaded) return &s_fbig;
     }
     return NULL;
 }
@@ -221,36 +223,36 @@ static char unicode_ascii_fallback(uint32_t cp) {
 
 int rdr_line_height(rdr_font_mode_t mode) {
     switch (mode) {
-        case RDR_FONT_LARGE:   return 16; // 4 crisp lines in 66px reading area
-        case RDR_FONT_TINY_EN: return 9;  // 7 airy English lines (with 2px line gap); CJK rows auto-expand to 13px
-        default:               return 13; // 5 crisp CJK lines in 66px reading area
+        case RDR_FONT_LARGE:   return s_fbig.loaded && s_fbig.glyph_h >= 16 ? 17 : 16; // 4 crisp lines in 68px area
+        case RDR_FONT_TINY_EN: return 9;  // 7 airy English lines (CJK rows auto-expand to 13px)
+        default:               return 13; // 5 crisp Zpix 12x12 CJK lines in 66px area
     }
 }
 
 int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
     if (cp < 0x80) {
-        if (mode == RDR_FONT_LARGE) return 7;
-        if (mode == RDR_FONT_TINY_EN) return 6; // 5px glyph + guaranteed 1px breathing gap (M/W/m/w never collide!)
+        if (mode == RDR_FONT_LARGE) return 8;
+        if (mode == RDR_FONT_TINY_EN) return 6; // 5px glyph + guaranteed 1px breathing gap
         return 6;
     }
     const bfnt_pack_t *pk = pick_cjk_pack(mode);
     if (pk && is_cjk_or_wide(cp)) {
-        // Slightly tighter advance for narrow punctuation like “ ” ‘ ’
         if (cp >= 0x2018 && cp <= 0x201D) return (pk->glyph_w / 2) + 2;
-        return pk->glyph_w + 1;
+        // 16x16 GB18030 already has built-in 1px right margin; 12x12 Zpix benefits from +1px gap
+        return (pk->glyph_w >= 16) ? pk->glyph_w : (pk->glyph_w + 1);
     }
     if (unicode_ascii_fallback(cp)) {
         return rdr_char_width((uint32_t)unicode_ascii_fallback(cp), mode);
     }
-    return (mode == RDR_FONT_LARGE) ? 13 : 11;
+    return (mode == RDR_FONT_LARGE) ? 16 : 12;
 }
 
 int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
     if (cp < 0x80) {
         char c = (cp >= 32 && cp <= 126) ? (char)cp : ' ';
         if (mode == RDR_FONT_LARGE) {
-            byok_gfx_char7x12(x, y + 1, c, invert);
-            return 7;
+            byok_gfx_char7x12(x, y + 2, c, invert);
+            return 8;
         } else if (mode == RDR_FONT_TINY_EN) {
             byok_gfx_char5x7(x, y + 1, c, invert);
             return 6;
