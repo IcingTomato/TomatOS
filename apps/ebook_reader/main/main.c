@@ -29,8 +29,8 @@ static const char *TAG = "ebook_reader";
 #define NVS_NS           "byok_rdr"
 #define READ_X0          4
 #define READ_X1          236
-#define READ_Y0          1
-#define READ_Y1          69
+#define READ_Y0          2
+#define READ_Y1          70
 #define MAX_LINES_PAGE   10
 #define MAX_PAGE_STARTS  8192
 
@@ -47,7 +47,7 @@ typedef struct {
     int    h;
 } line_span_t;
 
-static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN"};
+static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN", "10px Pixel"};
 static const int   AUTO_STEPS[4]              = {0, 6, 12, 25};
 
 static book_shelf_item_t  *s_shelf        = NULL;
@@ -369,12 +369,12 @@ static void render_read(void) {
         }
     }
 
-    // Minimal 10px bottom reading footer: thin 1px progress bar + chapter/page + % + battery
+    // Minimal 10px bottom reading footer: thin 1px progress bar at y=70 (clean 1px gap above & below)
     int pm = book_progress_permille(&s_doc);
-    byok_gfx_hline(0, 69, BYOK_LCD_W, false);
-    for (int x = 0; x < BYOK_LCD_W; x += 3) byok_gfx_pixel(x, 69, true); // dotted track
+    byok_gfx_hline(0, 70, BYOK_LCD_W, false);
+    for (int x = 0; x < BYOK_LCD_W; x += 3) byok_gfx_pixel(x, 70, true); // dotted track
     int bar_w = (BYOK_LCD_W * pm) / 1000;
-    if (bar_w > 0) byok_gfx_fill_rect(0, 69, bar_w, 2, true);
+    if (bar_w > 0) byok_gfx_hline(0, 70, bar_w, true);
 
     char left_info[72];
     if (s_auto_sec > 0) {
@@ -572,8 +572,8 @@ void app_main(void) {
     s_last_save_ms = s_last_batt_ms;
     s_last_turn_ms = s_last_batt_ms;
 
-    ESP_LOGI(TAG, "E-Book Reader ready (%d books, cjk12=%d cjk16=%d)",
-             s_shelf_cnt, cjk_font_has_size(12), cjk_font_has_size(16));
+    ESP_LOGI(TAG, "E-Book Reader ready (%d books, cjk10=%d cjk12=%d cjk16=%d)",
+             s_shelf_cnt, cjk_font_has_size(10), cjk_font_has_size(12), cjk_font_has_size(16));
     render_current();
 
     for (;;) {

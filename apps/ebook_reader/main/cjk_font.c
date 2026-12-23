@@ -32,10 +32,11 @@ typedef struct {
     FILE        *sd_fp;        // Fallback file handle if PSRAM was tight
 } bfnt_pack_t;
 
-// Single-slot active PSRAM cache: keeps only 12px (~536 KB) OR 16px (~715 KB) resident,
+// Single-slot active PSRAM cache: keeps only 10px (~436 KB) OR 12px (~524 KB) OR 16px (~698 KB) resident,
 // freeing +650-715 KB PSRAM for huge EPUB chapters!
 static bfnt_pack_t s_pack;
-static int         s_active_slot = 0; // 0=none, 12=cjk12, 16=cjk16/cjk14
+static int         s_active_slot = 0; // 0=none, 10=cjk10, 12=cjk12, 16=cjk16/cjk14
+static bool        s_has_10      = false;
 static bool        s_has_12      = false;
 static bool        s_has_16      = false;
 static bool        s_has_14      = false;
@@ -124,7 +125,7 @@ static bool load_pack(bfnt_pack_t *pk, const char *path) {
 }
 
 static const bfnt_pack_t *ensure_slot(int slot) {
-    if (slot != 12 && slot != 16) return NULL;
+    if (slot != 10 && slot != 12 && slot != 16) return NULL;
     if (s_pack.loaded && s_active_slot == slot) return &s_pack;
     if (!byok_sd_is_mounted()) return NULL;
 
@@ -132,7 +133,9 @@ static const bfnt_pack_t *ensure_slot(int slot) {
     s_active_slot = 0;
 
     bool ok = false;
-    if (slot == 12 && s_has_12) {
+    if (slot == 10 && s_has_10) {
+        ok = load_pack(&s_pack, "/sdcard/fonts/cjk10.bin");
+    } else if (slot == 12 && s_has_12) {
         ok = load_pack(&s_pack, "/sdcard/fonts/cjk12.bin");
     } else if (slot == 16) {
         if (s_has_16) ok = load_pack(&s_pack, "/sdcard/fonts/cjk16.bin");
@@ -148,36 +151,43 @@ static const bfnt_pack_t *ensure_slot(int slot) {
 void cjk_font_init(void) {
     unload_pack(&s_pack);
     s_active_slot = 0;
-    s_has_12 = s_has_16 = s_has_14 = false;
+    s_has_10 = s_has_12 = s_has_16 = s_has_14 = false;
     if (!byok_sd_is_mounted()) return;
 
+    s_has_10 = file_exists("/sdcard/fonts/cjk10.bin");
     s_has_12 = file_exists("/sdcard/fonts/cjk12.bin");
     s_has_16 = file_exists("/sdcard/fonts/cjk16.bin");
     s_has_14 = file_exists("/sdcard/fonts/cjk14.bin");
 
-    // Preload 12px pack for instant bookshelf & Compact/Zpix rendering
+    // Preload 12px pack for instant bookshelf & Zpix rendering
     if (s_has_12) ensure_slot(12);
+    else if (s_has_10) ensure_slot(10);
     else if (s_has_16 || s_has_14) ensure_slot(16);
 }
 
 void cjk_font_deinit(void) {
     unload_pack(&s_pack);
     s_active_slot = 0;
-    s_has_12 = s_has_16 = s_has_14 = false;
+    s_has_10 = s_has_12 = s_has_16 = s_has_14 = false;
 }
 
 bool cjk_font_has_size(int px) {
+    if (px == 10) return s_has_10;
     if (px == 12) return s_has_12;
     if (px == 16 || px == 14) return s_has_16 || s_has_14;
     return false;
 }
 
 static const bfnt_pack_t *pick_cjk_pack(rdr_font_mode_t mode) {
-    if (mode == RDR_FONT_LARGE) {
+    if (mode == RDR_FONT_SMALL_CJK) {
+        if (s_has_10) return ensure_slot(10);
+        if (s_has_12) return ensure_slot(12);
+    } else if (mode == RDR_FONT_LARGE) {
         if (s_has_16 || s_has_14) return ensure_slot(16);
         if (s_has_12) return ensure_slot(12);
     } else {
         if (s_has_12) return ensure_slot(12);
+        if (s_has_10) return ensure_slot(10);
         if (s_has_16 || s_has_14) return ensure_slot(16);
     }
     return NULL;
@@ -353,9 +363,10 @@ static char unicode_ascii_fallback(uint32_t cp) {
 
 int rdr_line_height(rdr_font_mode_t mode) {
     switch (mode) {
-        case RDR_FONT_LARGE:   return s_has_16 ? 17 : 16; // 4 crisp lines in 68px area
-        case RDR_FONT_TINY_EN: return 9;  // 7 airy English lines (CJK rows auto-expand to 13px)
-        default:               return 13; // 5 crisp Zpix 12x12 CJK lines in 66px area
+        case RDR_FONT_SMALL_CJK: return s_has_10 ? 11 : 13; // 6 crisp Fusion 10px lines (9px ink + 2px gap!)
+        case RDR_FONT_LARGE:     return s_has_16 ? 17 : 16; // 4 unclipped 16x16 Songti lines in 68px area
+        case RDR_FONT_TINY_EN:   return 9;                  // 7 airy English lines (CJK rows auto-expand to 13px)
+        default:                 return 13;                 // 5 crisp Zpix 12x12 CJK lines
     }
 }
 
@@ -365,7 +376,7 @@ int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
 
     if (cp < 0x80) {
         if (mode == RDR_FONT_LARGE) return 8;
-        if (mode == RDR_FONT_TINY_EN) return 6; // 5px glyph + guaranteed 1px breathing gap
+        if (mode == RDR_FONT_TINY_EN || mode == RDR_FONT_SMALL_CJK) return 6; // 5px glyph + 1px gap
         return 6;
     }
     const bfnt_pack_t *pk = pick_cjk_pack(mode);
@@ -385,13 +396,13 @@ int rdr_char_width(uint32_t cp, rdr_font_mode_t mode) {
         if (mode == RDR_FONT_TINY_EN && (cp == 0x2013 || cp == 0x2014 || cp == 0x2026)) {
             return (cp == 0x2026) ? 10 : 7;
         }
-        // 16x16 GB18030 already has built-in 1px right margin; 12x12 Zpix benefits from +1px gap
-        return (pk->glyph_w >= 16) ? pk->glyph_w : (pk->glyph_w + 1);
+        // 16x16 GB18030 & 10x10 Fusion Pixel both have built-in 1px right margin; 12x12 Zpix gets +1px gap
+        return (pk->glyph_w >= 16 || pk->glyph_w <= 10) ? pk->glyph_w : (pk->glyph_w + 1);
     }
     if (unicode_ascii_fallback(cp)) {
         return rdr_char_width((uint32_t)unicode_ascii_fallback(cp), mode);
     }
-    return (mode == RDR_FONT_LARGE) ? 16 : 12;
+    return (mode == RDR_FONT_LARGE) ? 16 : (mode == RDR_FONT_SMALL_CJK ? 10 : 12);
 }
 
 int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
@@ -403,7 +414,7 @@ int rdr_draw_cp(int x, int y, uint32_t cp, rdr_font_mode_t mode, bool invert) {
         if (mode == RDR_FONT_LARGE) {
             byok_gfx_char7x12(x, y + 2, c, invert);
             return 8;
-        } else if (mode == RDR_FONT_TINY_EN) {
+        } else if (mode == RDR_FONT_TINY_EN || mode == RDR_FONT_SMALL_CJK) {
             byok_gfx_char5x7(x, y + 1, c, invert);
             return 6;
         } else {

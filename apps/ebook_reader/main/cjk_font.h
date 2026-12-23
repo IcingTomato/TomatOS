@@ -9,15 +9,16 @@
 // for large EPUB chapters (with automatic SD fseek fallback if PSRAM is ever full).
 
 typedef enum {
-    RDR_FONT_COMPACT = 0, // 12px CJK + crisp 6px ASCII (5 lines x ~18 Hanzi / ~38 ASCII)
-    RDR_FONT_LARGE   = 1, // 16px CJK + bold 7x12 ASCII (4 lines x ~14 Hanzi / ~29 ASCII)
-    RDR_FONT_TINY_EN = 2, // 12px CJK + compact 5x7 ASCII (7 airy English lines, mixed CJK auto-expands)
-    RDR_FONT_COUNT   = 3,
+    RDR_FONT_COMPACT   = 0, // 12px Zpix CJK + crisp 6x8 ASCII (5 lines x ~17 Hanzi)
+    RDR_FONT_LARGE     = 1, // 16px Song CJK + bold 7x12 ASCII (4 lines x ~14 Hanzi)
+    RDR_FONT_TINY_EN   = 2, // 12px CJK + compact 5x7 ASCII (7 airy English lines, mixed CJK auto-expands)
+    RDR_FONT_SMALL_CJK = 3, // 10px Fusion Pixel CJK + 5x7 ASCII (6 lines x ~23 Hanzi, Simp + Trad!)
+    RDR_FONT_COUNT     = 4,
 } rdr_font_mode_t;
 
 void cjk_font_init(void);
 void cjk_font_deinit(void);
-bool cjk_font_has_size(int px); // 12 or 16 (or legacy 14)
+bool cjk_font_has_size(int px); // 10, 12, or 16 (legacy 14)
 
 // Decode next UTF-8 codepoint from *p (bounded by end). Advances *p safely.
 uint32_t utf8_next(const char **p, const char *end);
