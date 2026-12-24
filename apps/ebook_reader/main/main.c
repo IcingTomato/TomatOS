@@ -30,9 +30,11 @@ static const char *TAG = "ebook_reader";
 #define READ_X0          4
 #define READ_X1          236
 #define READ_Y0          2
-#define READ_Y1          70
+#define READ_Y1          69  // Last drawable row is 68; row 69 stays blank above y=70 progress bar
 #define MAX_LINES_PAGE   10
 #define MAX_PAGE_STARTS  8192
+#define MENU_ITEM_COUNT  7
+#define LINE_GAP_MAX     5   // +0px .. +5px adjustable extra line spacing
 
 typedef enum {
     UI_SHELF = 0,
@@ -45,6 +47,7 @@ typedef struct {
     size_t end;
     int    y;
     int    h;
+    bool   has_cjk;
 } line_span_t;
 
 static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN", "10px Pixel"};
@@ -58,6 +61,7 @@ static int                 s_shelf_scroll = 0;
 static book_doc_t          s_doc;
 static rdr_ui_t            s_ui           = UI_SHELF;
 static rdr_font_mode_t     s_font         = RDR_FONT_COMPACT;
+static int                 s_line_gap     = 0; // 0..LINE_GAP_MAX extra pixels between lines
 static bool                s_dark_mode    = false;
 static int                 s_auto_sec     = 0; // 0=OFF, 6/12/25 sec auto-turn
 
@@ -85,9 +89,10 @@ static void prefs_load(void) {
     s_dark_mode = byok_settings_load_dark_mode();
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
-    uint8_t fm = 0, au = 0;
+    uint8_t fm = 0, au = 0, lg = 0;
     if (nvs_get_u8(h, "font", &fm) == ESP_OK && fm < RDR_FONT_COUNT) s_font = (rdr_font_mode_t)fm;
     if (nvs_get_u8(h, "auto", &au) == ESP_OK) s_auto_sec = au;
+    if (nvs_get_u8(h, "lgap", &lg) == ESP_OK && lg <= LINE_GAP_MAX) s_line_gap = (int)lg;
     nvs_close(h);
 }
 
@@ -96,6 +101,7 @@ static void prefs_save(void) {
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "font", (uint8_t)s_font);
         nvs_set_u8(h, "auto", (uint8_t)s_auto_sec);
+        nvs_set_u8(h, "lgap", (uint8_t)s_line_gap);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -127,11 +133,23 @@ static bool needs_cjk_row_height(uint32_t cp) {
     return cp >= 0x2460;
 }
 
-// Layout one page starting at byte offset `start_off`, returning lines & next page offset
-// Uses dynamic per-line height so mixed CJK rows in Compact EN mode auto-expand to 13px (zero vertical overlap!)
+static int font_glyph_fit_h(rdr_font_mode_t mode) {
+    switch (mode) {
+        case RDR_FONT_SMALL_CJK: return cjk_font_has_size(10) ? 10 : 12;
+        case RDR_FONT_LARGE:     return cjk_font_has_size(16) ? 16 : 14;
+        case RDR_FONT_TINY_EN:   return 8;
+        default:                 return 12;
+    }
+}
+
+// Layout one page starting at byte offset `start_off`, returning lines & next page offset.
+// Applies user-selected s_line_gap between lines (never wasting space after the bottom line!)
+// and auto-expands mixed CJK rows in Compact EN mode so lines never overlap.
 static size_t layout_page(const char *buf, size_t len, size_t start_off,
                           rdr_font_mode_t mode, line_span_t *out_lines, int *out_n) {
-    int base_lh = rdr_line_height(mode);
+    int base_lh    = rdr_line_height(mode);
+    int base_step  = base_lh + s_line_gap;
+    int base_fit_h = font_glyph_fit_h(mode);
     const int max_w = READ_X1 - READ_X0;
 
     const char *base = buf;
@@ -143,14 +161,14 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
     // Skip stray leading blank lines at very top of a page
     while (p < end && (*p == '\n' || *p == '\r')) p++;
 
-    while (p < end && nlines < MAX_LINES_PAGE && (cur_y + base_lh) <= READ_Y1) {
+    while (p < end && nlines < MAX_LINES_PAGE && (cur_y + base_fit_h) <= READ_Y1) {
         // Trim leading ASCII spaces on wrapped continuation lines (preserve CJK fullwidth indent \u3000!)
         while (p < end && *p == ' ') p++;
         if (p >= end) break;
         if (*p == '\n') {
-            int bh = (mode == RDR_FONT_TINY_EN) ? 6 : (base_lh / 2 + 2);
+            int bh = ((mode == RDR_FONT_TINY_EN) ? 6 : (base_lh / 2 + 2)) + (s_line_gap / 2);
             if (cur_y + bh > READ_Y1) break;
-            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base), cur_y, bh};
+            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base), cur_y, bh, false};
             cur_y += bh;
             nlines++;
             p++;
@@ -196,14 +214,15 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
         lend = p;
 
     finish_line:;
-        int row_h = (mode == RDR_FONT_TINY_EN && has_cjk) ? 13 : base_lh;
-        if (cur_y + row_h > READ_Y1 && nlines > 0) {
+        int fit_h    = (mode == RDR_FONT_TINY_EN && has_cjk) ? 12 : base_fit_h;
+        int row_step = (mode == RDR_FONT_TINY_EN && has_cjk) ? (13 + s_line_gap) : base_step;
+        if (cur_y + fit_h > READ_Y1 && nlines > 0) {
             // Line doesn't fit on this page after CJK height expansion: rewind to start of this line!
             p = lstart;
             break;
         }
-        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(lend - base), cur_y, row_h};
-        cur_y += row_h;
+        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(lend - base), cur_y, row_step, has_cjk};
+        cur_y += row_step;
         nlines++;
     }
 
@@ -318,22 +337,24 @@ static void render_shelf(void) {
 }
 
 static void draw_read_menu_overlay(void) {
-    const int mx = 40, my = 4, mw = 160, mh = 72;
+    const int mx = 36, my = 2, mw = 168, mh = 75;
     byok_gfx_fill_rect(mx + 2, my + 2, mw, mh, true);
     byok_gfx_fill_rect(mx, my, mw, mh, false);
     byok_gfx_rect(mx, my, mw, mh, true);
 
-    char items[6][36];
+    char items[MENU_ITEM_COUNT][40];
     snprintf(items[0], sizeof(items[0]), "Chapters (%d/%d)", s_doc.cur_chapter + 1, s_doc.chapter_count);
     snprintf(items[1], sizeof(items[1]), "Font:   %s", FONT_NAMES[s_font]);
-    snprintf(items[2], sizeof(items[2]), "Theme:  %s", s_dark_mode ? "Dark" : "Light");
-    if (s_auto_sec > 0) snprintf(items[3], sizeof(items[3]), "Auto:   Every %ds", s_auto_sec);
-    else snprintf(items[3], sizeof(items[3]), "Auto:   OFF");
-    snprintf(items[4], sizeof(items[4]), "Back to Bookshelf");
-    snprintf(items[5], sizeof(items[5]), "Return to TomatOS");
+    if (s_line_gap == 0) snprintf(items[2], sizeof(items[2]), "Line:   +0px (Default)");
+    else snprintf(items[2], sizeof(items[2]), "Line:   +%dpx", s_line_gap);
+    snprintf(items[3], sizeof(items[3]), "Theme:  %s", s_dark_mode ? "Dark" : "Light");
+    if (s_auto_sec > 0) snprintf(items[4], sizeof(items[4]), "Auto:   Every %ds", s_auto_sec);
+    else snprintf(items[4], sizeof(items[4]), "Auto:   OFF");
+    snprintf(items[5], sizeof(items[5]), "Back to Bookshelf");
+    snprintf(items[6], sizeof(items[6]), "Return to TomatOS");
 
-    for (int i = 0; i < 6; i++) {
-        int y = my + 6 + i * 10;
+    for (int i = 0; i < MENU_ITEM_COUNT; i++) {
+        int y = my + 3 + i * 10;
         if (i == s_menu_sel) {
             byok_gfx_fill_rect(mx + 4, y - 1, mw - 8, 9, true);
             byok_gfx_str_ui_max(mx + 8, y, items[i], mx + mw - 6, true);
@@ -361,8 +382,8 @@ static void render_read(void) {
                 if (cp == 0 || cp == '\n' || cp == '\r') break;
                 int adv = rdr_char_width(cp, s_font);
                 if (cx + adv > READ_X1) break;
-                // Vertically align 5x7 ASCII slightly lower when sharing a 13px row with 12x12 CJK
-                int dy = (s_font == RDR_FONT_TINY_EN && lines[i].h >= 13 && cp < 0x80) ? 2 : 0;
+                // Vertically align 5x7 ASCII slightly lower when sharing a row with 12x12 CJK
+                int dy = (s_font == RDR_FONT_TINY_EN && lines[i].has_cjk && cp < 0x80) ? 2 : 0;
                 rdr_draw_cp(cx, y + dy, cp, s_font, false);
                 cx += adv;
             }
@@ -626,10 +647,10 @@ void app_main(void) {
                     s_menu_open = false;
                     dirty = true;
                 } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    s_menu_sel = (s_menu_sel + 5) % 6;
+                    s_menu_sel = (s_menu_sel + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT;
                     dirty = true;
                 } else if (bev.id == BYOK_BTN_DOWN && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    s_menu_sel = (s_menu_sel + 1) % 6;
+                    s_menu_sel = (s_menu_sel + 1) % MENU_ITEM_COUNT;
                     dirty = true;
                 } else if (bev.id == BYOK_BTN_EXECUTE && bev.kind == BYOK_BTN_EVT_PRESS) {
                     switch (s_menu_sel) {
@@ -645,21 +666,26 @@ void app_main(void) {
                             prefs_save();
                             break;
                         case 2:
+                            s_line_gap = (s_line_gap + 1) % (LINE_GAP_MAX + 1);
+                            rebuild_chapter_pages(s_doc.cur_offset);
+                            prefs_save();
+                            break;
+                        case 3:
                             s_dark_mode = !s_dark_mode;
                             byok_lcd_set_dark_mode(s_dark_mode);
                             prefs_save();
                             break;
-                        case 3:
+                        case 4:
                             s_auto_sec = next_auto_step(s_auto_sec);
                             prefs_save();
                             break;
-                        case 4:
+                        case 5:
                             flush_bookmark_now();
                             book_close(&s_doc);
                             s_menu_open = false;
                             s_ui = UI_SHELF;
                             break;
-                        case 5:
+                        case 6:
                             stop_and_exit(false);
                             break;
                     }
