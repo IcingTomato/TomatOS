@@ -460,18 +460,38 @@ static void render_current(void) {
 
 // ---------- Actions ----------
 
+static void rdr_toast_utf8(const char *title, const char *line1, const char *line2) {
+    int sw = BYOK_LCD_W, sh = BYOK_LCD_H;
+    int w = sw - 64;
+    if (w > 416) w = 416;
+    int h = 152;
+    int x = (sw - w) / 2;
+    int y = (sh - h) / 2;
+
+    byok_gfx_fill_rect(x + 6, y + 6, w, h, true);
+    byok_gfx_fill_rect(x, y, w, h, false);
+    byok_gfx_rect(x, y, w, h, true);
+    byok_gfx_rect(x + 1, y + 1, w - 2, h - 2, true);
+
+    byok_gfx_fill_rect(x + 2, y + 2, w - 4, 38, true);
+    if (title) byok_gfx_str_ui_s_max(x + 18, y + 15, title, x + w - 18, 2, true);
+    if (line1 && line1[0]) rdr_draw_utf8_ellip(x + 18, y + 58, line1, x + w - 18, RDR_FONT_20, false);
+    if (line2 && line2[0]) rdr_draw_utf8_ellip(x + 18, y + 102, line2, x + w - 18, RDR_FONT_16, false);
+    byok_lcd_flush();
+}
+
 static void open_book_idx(int idx) {
     if (!s_shelf || idx < 0 || idx >= s_shelf_cnt) return;
     s_shelf_sel = idx;
     const book_shelf_item_t *b = &s_shelf[idx];
-    byok_gfx_toast("OPENING BOOK", b->display_name, "Parsing chapters...");
+    rdr_toast_utf8("OPENING BOOK", b->display_name, "Parsing chapters...");
 
     int saved_ch = 0;
     size_t saved_off = 0;
     book_state_load(b->filename, &saved_ch, &saved_off);
 
     if (!book_open(&s_doc, b->path, saved_ch, saved_off)) {
-        byok_gfx_toast("OPEN FAILED", s_doc.err_msg[0] ? s_doc.err_msg : "Unsupported file", "");
+        rdr_toast_utf8("OPEN FAILED", s_doc.err_msg[0] ? s_doc.err_msg : "Unsupported file", "");
         vTaskDelay(pdMS_TO_TICKS(1600));
         return;
     }
@@ -649,7 +669,7 @@ static bool handle_touch(const m5p_touch_event_t *tev) {
         if (is_tap && y >= 98 && y < 98 + vis * rh) {
             int idx = s_toc_scroll + (y - 98) / rh;
             if (idx >= 0 && idx < s_doc.chapter_count) {
-                byok_gfx_toast("JUMPING", s_doc.chapters[idx].title, "");
+                rdr_toast_utf8("JUMPING", s_doc.chapters[idx].title, "");
                 book_load_chapter(&s_doc, idx, 0);
                 rebuild_chapter_pages(0);
                 s_state_dirty = true;
