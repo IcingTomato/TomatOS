@@ -1,22 +1,14 @@
+// PaperMono-Lite Onboard RX8130CE Hardware RTC (I2C1 0x32) implementing TomatOS rtc_pcf8563.h API
 #include "rtc_pcf8563.h"
-#include "driver/i2c_master.h"
+#include "byok_bsp.h"
 #include "esp_log.h"
 #include <sys/time.h>
 
-static const char *TAG = "pcf8563";
-
-#define PCF8563_I2C_PORT I2C_NUM_1
-#define PCF8563_SDA_GPIO 8
-#define PCF8563_SCL_GPIO 9
-#define PCF8563_ADDR     0x51
-
-static i2c_master_bus_handle_t s_bus = NULL;
-static i2c_master_dev_handle_t s_dev = NULL;
+static const char *TAG = "rx8130_rtc";
 
 static inline uint8_t bcd2bin(uint8_t v) { return (uint8_t)(((v >> 4) * 10) + (v & 0x0F)); }
 static inline uint8_t bin2bcd(uint8_t v) { return (uint8_t)(((v / 10) << 4) | (v % 10)); }
 
-// Civil date (UTC) -> Unix epoch seconds (Howard Hinnant algorithm, TZ-independent)
 static time_t utc_ymdhms_to_epoch(int y, int m, int d, int hh, int mm, int ss) {
     y -= (m <= 2);
     int era = (y >= 0 ? y : y - 399) / 400;
@@ -28,48 +20,25 @@ static time_t utc_ymdhms_to_epoch(int y, int m, int d, int hh, int mm, int ss) {
 }
 
 bool rtc_pcf8563_init(void) {
-    if (s_dev) return true;
-    i2c_master_bus_config_t bcfg = {
-        .i2c_port = PCF8563_I2C_PORT,
-        .sda_io_num = PCF8563_SDA_GPIO,
-        .scl_io_num = PCF8563_SCL_GPIO,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    if (i2c_new_master_bus(&bcfg, &s_bus) != ESP_OK) {
-        ESP_LOGW(TAG, "I2C1 bus init skipped");
-        return false;
-    }
-    i2c_device_config_t dcfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = PCF8563_ADDR,
-        .scl_speed_hz = 100000,
-    };
-    if (i2c_master_bus_add_device(s_bus, &dcfg, &s_dev) != ESP_OK) {
-        ESP_LOGW(TAG, "PCF8563 add device failed");
-        s_dev = NULL;
-        return false;
-    }
-    return true;
+    return m5p_i2c_init() == ESP_OK;
 }
 
 bool rtc_pcf8563_read_utc(time_t *out_epoch) {
-    if (!s_dev && !rtc_pcf8563_init()) return false;
-    uint8_t reg = 0x02;
+    if (!rtc_pcf8563_init()) return false;
+    uint8_t flag = 0;
+    if (m5p_i2c_read_reg(M5P_ADDR_RTC, 0x1D, &flag, 1) != ESP_OK) return false;
+    // Bit 1 (VLF) = Voltage Low Flag -> clock uninitialized
+    if (flag & 0x02) {
+        ESP_LOGW(TAG, "RX8130 VLF flag set (clock needs NTP sync)");
+        return false;
+    }
     uint8_t buf[7] = {0};
-    if (i2c_master_transmit_receive(s_dev, &reg, 1, buf, sizeof(buf), 100) != ESP_OK) {
-        return false;
-    }
-    // Bit 7 of VL_seconds (0x02) = Voltage Low (clock integrity not guaranteed)
-    if (buf[0] & 0x80) {
-        ESP_LOGW(TAG, "PCF8563 VL flag set (time uninitialized)");
-        return false;
-    }
+    // RX8130 time registers 0x10..0x16: sec, min, hour, week(bitmask), day, month, year
+    if (m5p_i2c_read_reg(M5P_ADDR_RTC, 0x10, buf, sizeof(buf)) != ESP_OK) return false;
     int sec = bcd2bin(buf[0] & 0x7F);
     int min = bcd2bin(buf[1] & 0x7F);
     int hr  = bcd2bin(buf[2] & 0x3F);
-    int day = bcd2bin(buf[3] & 0x3F);
+    int day = bcd2bin(buf[4] & 0x3F);
     int mon = bcd2bin(buf[5] & 0x1F);
     int yr  = 2000 + bcd2bin(buf[6]);
     if (yr < 2024 || yr > 2099 || mon < 1 || mon > 12 || day < 1 || day > 31 ||
@@ -78,28 +47,33 @@ bool rtc_pcf8563_read_utc(time_t *out_epoch) {
     }
     time_t ep = utc_ymdhms_to_epoch(yr, mon, day, hr, min, sec);
     if (out_epoch) *out_epoch = ep;
-    ESP_LOGI(TAG, "Read PCF8563 UTC: %04d-%02d-%02d %02d:%02d:%02d", yr, mon, day, hr, min, sec);
+    ESP_LOGI(TAG, "Read RX8130 UTC: %04d-%02d-%02d %02d:%02d:%02d", yr, mon, day, hr, min, sec);
     return true;
 }
 
 bool rtc_pcf8563_write_utc(time_t epoch) {
-    if (!s_dev && !rtc_pcf8563_init()) return false;
+    if (!rtc_pcf8563_init()) return false;
     struct tm t;
     gmtime_r(&epoch, &t);
     int yr = t.tm_year + 1900;
     if (yr < 2000 || yr > 2099) return false;
+
+    // Stop clock (STOP bit 6 of ctrl0 0x1E), write 0x10..0x16, clear VLF, restart
+    m5p_i2c_bit_on(M5P_ADDR_RTC, 0x1E, 0x40);
     uint8_t pkt[8];
-    pkt[0] = 0x02; // start register
-    pkt[1] = bin2bcd((uint8_t)t.tm_sec) & 0x7F; // clear VL bit
+    pkt[0] = 0x10;
+    pkt[1] = bin2bcd((uint8_t)t.tm_sec);
     pkt[2] = bin2bcd((uint8_t)t.tm_min);
     pkt[3] = bin2bcd((uint8_t)t.tm_hour);
-    pkt[4] = bin2bcd((uint8_t)t.tm_mday);
-    pkt[5] = (uint8_t)(t.tm_wday & 0x07);
+    pkt[4] = (uint8_t)(1u << (t.tm_wday & 7));
+    pkt[5] = bin2bcd((uint8_t)t.tm_mday);
     pkt[6] = bin2bcd((uint8_t)(t.tm_mon + 1));
     pkt[7] = bin2bcd((uint8_t)(yr - 2000));
-    esp_err_t e = i2c_master_transmit(s_dev, pkt, sizeof(pkt), 100);
+    esp_err_t e = m5p_i2c_write_buf(M5P_ADDR_RTC, pkt, sizeof(pkt));
+    m5p_i2c_bit_off(M5P_ADDR_RTC, 0x1D, 0x02); // Clear VLF
+    m5p_i2c_bit_off(M5P_ADDR_RTC, 0x1E, 0x40); // Release STOP
     if (e == ESP_OK) {
-        ESP_LOGI(TAG, "Synced PCF8563 UTC: %04d-%02d-%02d %02d:%02d:%02d",
+        ESP_LOGI(TAG, "Synced RX8130 UTC: %04d-%02d-%02d %02d:%02d:%02d",
                  yr, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
     }
     return e == ESP_OK;

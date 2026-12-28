@@ -1,7 +1,10 @@
-// TomatOS On-Device SD File Manager + 48x9 Text Viewer/Editor + Wireless Web/WebDAV UI
+// TomatOS Paper Edition On-Device SD File Manager + 46x38 Text Editor + Wireless Web/WebDAV UI
+// Designed for 480x800 220-PPI E-Ink: touch-first rows, swipe paging, on-screen QWERTY keyboard,
+// and crisp zero-flicker refreshes.
 
 #include "file_mgr.h"
-#include "ui_anim.h"
+#include "metro_ui.h"
+#include "touch_kbd.h"
 #include "web_files.h"
 
 #include <ctype.h>
@@ -17,11 +20,18 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define FM_MAX_ENTRIES 96
-#define FM_VIS_ROWS    5
-#define ED_MAX_BYTES   65536
-#define ED_COLS        48
-#define ED_ROWS        9
+#define FM_MAX_ENTRIES  128
+#define FM_LIST_Y0      104
+#define FM_ROW_H        62
+#define FM_VIS_ROWS     10
+
+#define ED_MAX_BYTES    131072
+#define ED_COLS         46
+#define ED_CELL_W       10
+#define ED_CELL_H       16
+#define ED_Y0           106
+#define ED_ROWS_FULL    38
+#define ED_ROWS_KBD     23
 
 typedef enum {
     FM_BROWSE = 0,
@@ -30,13 +40,12 @@ typedef enum {
     FM_NAME_INPUT,
     FM_EDITOR,
     FM_ED_MENU,
-    FM_ED_PICK_CHAR,
     FM_ED_SAVE_CONFIRM,
     FM_SERVER,
 } fm_mode_t;
 
 typedef struct {
-    char     name[80];
+    char     name[96];
     bool     is_dir;
     bool     is_special; // 1 = Wi-Fi Share, 2 = ".."
     uint8_t  special_id;
@@ -44,50 +53,34 @@ typedef struct {
 } fm_entry_t;
 
 static fm_mode_t  s_mode = FM_BROWSE;
-static char       s_dir[192] = BYOK_SD_MOUNT;
+static char       s_dir[256] = BYOK_SD_MOUNT;
 static fm_entry_t s_entries[FM_MAX_ENTRIES];
 static int        s_count = 0;
 static int        s_sel = 0;
 static int        s_scroll = 0;
 static int        s_act_sel = 0;
-static ui_list_anim_t s_fm_anim = {0};
-static ui_list_anim_t s_act_anim = {0};
 
 // Name input (New File / New Folder)
-static bool       s_name_is_dir = false;
-static char       s_name_buf[64] = "";
-static int        s_name_len = 0;
-static int        s_picker_idx = 0;
-static const char NAME_CHARSET[] =
-    "abcdefghijklmnopqrstuvwxyz0123456789._-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-static const char ED_CHARSET[] =
-    " abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\"':,{}[]-_/\\.=+!@#$%^&*()";
+static bool         s_name_is_dir = false;
+static char         s_name_buf[80] = "";
+static int          s_name_len = 0;
+static tkbd_layer_t s_kbd_layer = TKBD_LOWER;
 
 // Editor state (PSRAM-backed)
 static char      *s_ed_buf = NULL;
 static size_t     s_ed_len = 0;
 static size_t     s_ed_pos = 0;
 static bool       s_ed_dirty = false;
-static char       s_ed_path[256] = "";
-static char       s_ed_name[80] = "";
+static bool       s_ed_kbd = false;
+static char       s_ed_path[320] = "";
+static char       s_ed_name[96] = "";
 static int        s_ed_top = 0;
 static int        s_ed_left = 0;
 static int        s_ed_menu_sel = 0;
 static int64_t    s_ed_saved_until_ms = 0;
 
-static void draw_ptr(int x, int y) {
-    static const uint8_t tri[5] = {0x4, 0x6, 0x7, 0x6, 0x4};
-    for (int r = 0; r < 5; r++) {
-        for (int c = 0; c < 3; c++) {
-            if ((tri[r] >> (2 - c)) & 1) byok_gfx_pixel(x + c, y + r, true);
-        }
-    }
-}
-
-static void draw_footer(const char *msg) {
-    byok_gfx_hline(0, 68, BYOK_LCD_W, true);
-    byok_gfx_fill_rect(0, 69, BYOK_LCD_W, 11, false);
-    if (msg) byok_gfx_str_ui_max(4, 71, msg, BYOK_LCD_W - 4, false);
+static inline int ed_vis_rows(void) {
+    return s_ed_kbd ? ED_ROWS_KBD : ED_ROWS_FULL;
 }
 
 static bool is_root_dir(void) {
@@ -95,7 +88,7 @@ static bool is_root_dir(void) {
 }
 
 static void join_path(const char *dir, const char *name, char *out, size_t out_sz) {
-    snprintf(out, out_sz, "%.160s/%.80s", dir, name);
+    snprintf(out, out_sz, "%.190s/%.95s", dir, name);
 }
 
 static int cmp_fm(const void *a, const void *b) {
@@ -106,11 +99,21 @@ static int cmp_fm(const void *a, const void *b) {
     return strcasecmp(ea->name, eb->name);
 }
 
+static void clamp_browse_scroll(void) {
+    if (s_count <= 0) { s_sel = s_scroll = 0; return; }
+    if (s_sel < 0) s_sel = 0;
+    if (s_sel >= s_count) s_sel = s_count - 1;
+    if (s_sel < s_scroll) s_scroll = s_sel;
+    if (s_sel >= s_scroll + FM_VIS_ROWS) s_scroll = s_sel - FM_VIS_ROWS + 1;
+    int max_sc = s_count - FM_VIS_ROWS;
+    if (max_sc < 0) max_sc = 0;
+    if (s_scroll > max_sc) s_scroll = max_sc;
+    if (s_scroll < 0) s_scroll = 0;
+}
+
 static void reload_dir(void) {
     s_count = 0;
-    if (!byok_sd_is_mounted()) {
-        byok_sd_mount();
-    }
+    if (!byok_sd_is_mounted()) byok_sd_mount();
     if (!byok_sd_is_mounted()) {
         s_sel = s_scroll = 0;
         return;
@@ -119,7 +122,7 @@ static void reload_dir(void) {
     if (is_root_dir()) {
         fm_entry_t *e = &s_entries[s_count++];
         memset(e, 0, sizeof(*e));
-        snprintf(e->name, sizeof(e->name), "Wi-Fi Share (Web/DAV)");
+        snprintf(e->name, sizeof(e->name), "wi-fi share (web/dav)");
         e->is_special = true;
         e->special_id = 1;
     } else {
@@ -134,16 +137,15 @@ static void reload_dir(void) {
     DIR *d = opendir(s_dir);
     if (d) {
         struct dirent *de;
-        char full[280];
+        char full[360];
         while ((de = readdir(d)) != NULL && s_count < FM_MAX_ENTRIES) {
-            // Hide dot-files / macOS Spotlight/Trashes metadata clutter
             if (de->d_name[0] == '.') continue;
             join_path(s_dir, de->d_name, full, sizeof(full));
             struct stat st = {0};
             if (stat(full, &st) != 0) continue;
             fm_entry_t *e = &s_entries[s_count++];
             memset(e, 0, sizeof(*e));
-            snprintf(e->name, sizeof(e->name), "%.79s", de->d_name);
+            snprintf(e->name, sizeof(e->name), "%.95s", de->d_name);
             e->is_dir = S_ISDIR(st.st_mode);
             e->size = e->is_dir ? 0 : (uint32_t)st.st_size;
         }
@@ -153,9 +155,7 @@ static void reload_dir(void) {
     if (s_count > 1) {
         qsort(&s_entries[1], (size_t)(s_count - 1), sizeof(fm_entry_t), cmp_fm);
     }
-    if (s_sel >= s_count) s_sel = s_count > 0 ? s_count - 1 : 0;
-    if (s_sel < 0) s_sel = 0;
-    if (s_scroll > s_sel) s_scroll = s_sel;
+    clamp_browse_scroll();
 }
 
 static bool rm_rf_local(const char *path) {
@@ -165,10 +165,10 @@ static bool rm_rf_local(const char *path) {
     DIR *d = opendir(path);
     if (!d) return false;
     struct dirent *de;
-    char child[320];
+    char child[384];
     while ((de = readdir(d)) != NULL) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        snprintf(child, sizeof(child), "%.200s/%.110s", path, de->d_name);
+        snprintf(child, sizeof(child), "%.240s/%.130s", path, de->d_name);
         rm_rf_local(child);
     }
     closedir(d);
@@ -179,8 +179,24 @@ static bool is_binary_ext(const char *name) {
     size_t l = strlen(name);
     if (l < 4) return false;
     const char *e = name + l - 4;
-    return (strcasecmp(e, ".bin") == 0 || strcasecmp(e, ".png") == 0 ||
-            strcasecmp(e, ".jpg") == 0 || strcasecmp(e, ".elf") == 0);
+    if (strcasecmp(e, ".bin") == 0 || strcasecmp(e, ".png") == 0 ||
+        strcasecmp(e, ".jpg") == 0 || strcasecmp(e, ".elf") == 0 ||
+        strcasecmp(e, ".zip") == 0 || strcasecmp(e, ".pdf") == 0) return true;
+    if (l >= 5) {
+        const char *e5 = name + l - 5;
+        if (strcasecmp(e5, ".epub") == 0 || strcasecmp(e5, ".mobi") == 0) return true;
+    }
+    return false;
+}
+
+static bool go_parent_dir(void) {
+    if (is_root_dir()) return false;
+    char *slash = strrchr(s_dir, '/');
+    if (slash && slash > s_dir + strlen(BYOK_SD_MOUNT) - 1) *slash = 0;
+    if (strlen(s_dir) < strlen(BYOK_SD_MOUNT)) snprintf(s_dir, sizeof(s_dir), "%s", BYOK_SD_MOUNT);
+    s_sel = s_scroll = 0;
+    reload_dir();
+    return true;
 }
 
 // ============================================================================
@@ -193,6 +209,7 @@ static void ed_free_buf(void) {
     }
     s_ed_len = s_ed_pos = 0;
     s_ed_dirty = false;
+    s_ed_kbd = false;
 }
 
 static bool ed_open_file(const char *path, const char *name) {
@@ -208,6 +225,7 @@ static bool ed_open_file(const char *path, const char *name) {
     s_ed_top = 0;
     s_ed_left = 0;
     s_ed_dirty = false;
+    s_ed_kbd = false;
     s_ed_saved_until_ms = 0;
 
     FILE *f = fopen(path, "rb");
@@ -217,7 +235,7 @@ static bool ed_open_file(const char *path, const char *name) {
         while ((rd = fread(tmp, 1, sizeof(tmp), f)) > 0 && s_ed_len + 1 < ED_MAX_BYTES) {
             for (size_t i = 0; i < rd && s_ed_len + 1 < ED_MAX_BYTES; i++) {
                 char c = tmp[i];
-                if (c == '\r') continue; // Normalize CRLF -> LF
+                if (c == '\r') continue;
                 if (c == '\t') {
                     for (int k = 0; k < 2 && s_ed_len + 1 < ED_MAX_BYTES; k++) s_ed_buf[s_ed_len++] = ' ';
                 } else if (c == '\n' || (c >= 32 && c <= 126)) {
@@ -242,7 +260,7 @@ static bool ed_save_file(void) {
     fclose(f);
     if (ok) {
         s_ed_dirty = false;
-        s_ed_saved_until_ms = (esp_timer_get_time() / 1000LL) + 1500;
+        s_ed_saved_until_ms = (esp_timer_get_time() / 1000LL) + 2000;
         byok_led_flash(0, 40, 0, 350);
     } else {
         byok_led_flash(45, 0, 0, 500);
@@ -279,9 +297,10 @@ static size_t ed_lc_to_pos(int target_line, int target_col) {
 
 static void ed_sync_viewport(void) {
     int ln = 0, col = 0;
+    int vr = ed_vis_rows();
     ed_pos_to_lc(s_ed_pos, &ln, &col);
     if (ln < s_ed_top) s_ed_top = ln;
-    if (ln >= s_ed_top + ED_ROWS) s_ed_top = ln - ED_ROWS + 1;
+    if (ln >= s_ed_top + vr) s_ed_top = ln - vr + 1;
     if (col < s_ed_left) s_ed_left = col;
     if (col >= s_ed_left + ED_COLS) s_ed_left = col - ED_COLS + 1;
 }
@@ -324,11 +343,11 @@ static void ed_move_vertical(int delta) {
 static void open_wifi_share(void) {
     if (!byok_wifi_is_connected()) {
         if (!byok_settings_load_wifi_enabled()) {
-            byok_gfx_toast("WI-FI IS OFF", "Enable Wi-Fi in Settings", "then open Wi-Fi Share");
+            metro_toast("WI-FI IS OFF", "Enable Wi-Fi in System", "then open Wi-Fi Share");
             vTaskDelay(pdMS_TO_TICKS(1500));
             return;
         }
-        byok_gfx_toast("WI-FI SHARE", "Connecting saved Wi-Fi...", "");
+        metro_toast("WI-FI SHARE", "Connecting saved Wi-Fi...", "");
         byok_wifi_autoconnect(7000, NULL, 0);
     }
     if (byok_wifi_is_connected()) {
@@ -338,7 +357,7 @@ static void open_wifi_share(void) {
 }
 
 // ============================================================================
-// Rendering
+// Formatting & Rendering (480x800 E-Ink)
 // ============================================================================
 static void fmt_size(uint32_t sz, char *out, size_t len) {
     if (sz >= 1048576) snprintf(out, len, "%lu.%luM", (unsigned long)(sz / 1048576), (unsigned long)((sz % 1048576) * 10 / 1048576));
@@ -346,172 +365,142 @@ static void fmt_size(uint32_t sz, char *out, size_t len) {
     else snprintf(out, len, "%luB", (unsigned long)sz);
 }
 
-static void fm_format_entry(int idx, char *disp, size_t disp_sz, char *tag, size_t tag_sz) {
-    const fm_entry_t *e = &s_entries[idx];
-    if (e->is_special && e->special_id == 1) {
-        snprintf(disp, disp_sz, "%s", e->name);
-        snprintf(tag, tag_sz, web_files_is_running() ? "ON" : "OFF");
-    } else if (e->is_special && e->special_id == 2) {
-        snprintf(disp, disp_sz, "..");
-        snprintf(tag, tag_sz, "UP");
-    } else if (e->is_dir) {
-        snprintf(disp, disp_sz, "%.78s/", e->name);
-        snprintf(tag, tag_sz, "DIR");
-    } else {
-        snprintf(disp, disp_sz, "%.79s", e->name);
-        fmt_size(e->size, tag, tag_sz);
-    }
-}
-
-static void fm_sync_targets(void) {
-    if (s_mode == FM_BROWSE && s_count > 0) {
-        if (s_sel < s_scroll) s_scroll = s_sel;
-        if (s_sel >= s_scroll + FM_VIS_ROWS) s_scroll = s_sel - FM_VIS_ROWS + 1;
-        char disp[88], tag[16];
-        fm_format_entry(s_sel, disp, sizeof(disp), tag, sizeof(tag));
-        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-        int max_pw = (tx - 5) - 4;
-        int pw = byok_gfx_ui_width(disp) + 9;
-        if (pw > max_pw) pw = max_pw;
-        if (pw < 18) pw = 18;
-        float ty = 14.0f + (float)((s_sel - s_scroll) * 10) - 2.0f;
-        ui_list_anim_target(&s_fm_anim, ty, (float)pw, (float)(s_scroll * 10));
-    } else if (s_mode == FM_ACTION) {
-        static const char *ACTS[5] = {
-            "Open / Edit", "New File", "New Folder", "Delete Selected", "Wi-Fi Share (Web/DAV)",
-        };
-        int pw = byok_gfx_ui_width(ACTS[s_act_sel]) + 9;
-        float ty = 14.0f + (float)(s_act_sel * 10) - 2.0f;
-        ui_list_anim_target(&s_act_anim, ty, (float)pw, 0.0f);
-    }
-}
-
-bool file_mgr_anim_step(float dt) {
-    fm_sync_targets();
-    if (s_mode == FM_BROWSE) return ui_list_anim_step(&s_fm_anim, dt);
-    if (s_mode == FM_ACTION) return ui_list_anim_step(&s_act_anim, dt);
-    return false;
-}
-
 static void render_browse(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
-    char hdr[40];
     const char *rel = s_dir + strlen(BYOK_SD_MOUNT);
-    if (!rel[0]) snprintf(hdr, sizeof(hdr), "FILES /");
-    else snprintf(hdr, sizeof(hdr), "FILES %.20s", rel);
-    byok_gfx_statusbar_icons(hdr, wifi, bt, batt_pct, charging);
+    char peek[40] = "/";
+    if (rel[0]) snprintf(peek, sizeof(peek), "%.24s", rel);
+    metro_draw_sub_header("files", peek, wifi, bt, batt_pct, charging);
 
     if (!byok_sd_is_mounted()) {
-        byok_gfx_str_ui(8, 28, "No SD card mounted.", false);
-        draw_footer("PWR:Back");
+        metro_item_str_clip(24, 150, "no microsd card", 20, 120, BYOK_LCD_W - 20, 200, true, false);
+        metro_sub_str_clip(24, 190, "insert fat32 microsd and tap refresh", 20, 180, BYOK_LCD_W - 20, 230, false);
+        metro_draw_bottom_bar("BACK", "RETRY SD", "REFRESH", NULL);
         byok_lcd_flush();
         return;
     }
 
-    fm_sync_targets();
-    int sx = ui_roundi(s_fm_anim.slide_x.val);
-    int sy_px = ui_roundi(s_fm_anim.scroll_y.val);
-    const int clip_y0 = 11, clip_y1 = 67;
+    clamp_browse_scroll();
+    for (int r = 0; r < FM_VIS_ROWS; r++) {
+        int idx = s_scroll + r;
+        if (idx >= s_count) break;
+        const fm_entry_t *e = &s_entries[idx];
+        int y = FM_LIST_Y0 + r * FM_ROW_H;
 
-    for (int idx = 0; idx < s_count; idx++) {
-        int y = 14 + idx * 10 - sy_px;
-        if (y + 8 < clip_y0 || y > clip_y1) continue;
+        char disp[100], tag[16];
+        if (e->is_special && e->special_id == 1) {
+            snprintf(disp, sizeof(disp), "%s", e->name);
+            snprintf(tag, sizeof(tag), "%s", web_files_is_running() ? "ON" : "OFF");
+        } else if (e->is_special && e->special_id == 2) {
+            snprintf(disp, sizeof(disp), ".. (parent folder)");
+            snprintf(tag, sizeof(tag), "UP");
+        } else if (e->is_dir) {
+            snprintf(disp, sizeof(disp), "%.94s/", e->name);
+            snprintf(tag, sizeof(tag), "DIR");
+        } else {
+            snprintf(disp, sizeof(disp), "%.95s", e->name);
+            fmt_size(e->size, tag, sizeof(tag));
+        }
 
-        char tag[16] = "", disp[88] = "";
-        fm_format_entry(idx, disp, sizeof(disp), tag, sizeof(tag));
-
-        int tx = BYOK_LCD_W - byok_gfx_ui_width(tag) - 8;
-        byok_gfx_str_ui_clip(8 + sx, y, disp, 4, clip_y0, tx - 5, clip_y1, false);
-        byok_gfx_str_ui_clip(tx + sx, y, tag, tx - 2, clip_y0, 234, clip_y1, false);
+        metro_draw_row(y, FM_ROW_H, disp, NULL, tag, (idx == s_sel));
     }
 
-    if (s_count > 0 && s_fm_anim.inited) {
-        byok_gfx_invert_round_rect_clip(
-            4 + sx, ui_roundi(s_fm_anim.cur_y.val),
-            ui_roundi(s_fm_anim.cur_w.val), 9, 2,
-            0, clip_y0, 234, clip_y1);
-    }
+    metro_scrollbar(BYOK_LCD_W - 10, FM_LIST_Y0 + 4, FM_VIS_ROWS * FM_ROW_H - 8,
+                    s_count, FM_VIS_ROWS, s_scroll);
 
-    byok_gfx_scrollbar_f(236, 13, 52, (float)s_count, (float)FM_VIS_ROWS,
-                         s_fm_anim.scroll_y.val / 10.0f);
-
-    draw_footer("EXEC:Open   HOLD/Tab:Menu   PWR:Back");
+    metro_draw_bottom_bar("PREV", "NEXT", "MENU", "SHARE");
     byok_lcd_flush();
 }
 
 static void render_action(bool wifi, bool bt, int batt_pct, bool charging) {
     static const char *ACTS[5] = {
-        "Open / Edit",
-        "New File",
-        "New Folder",
-        "Delete Selected",
-        "Wi-Fi Share (Web/DAV)",
+        "open / edit",
+        "new file",
+        "new folder",
+        "delete selected",
+        "wi-fi share (web/dav)",
     };
+    static const char *SUBS[5] = {
+        "view folder or edit text file",
+        "create a blank file in current folder",
+        "create a subfolder on microsd",
+        "permanently delete highlighted item",
+        "browse & upload via browser or finder",
+    };
+
     byok_gfx_clear(true);
-    char hdr[40];
+    char peek[36] = "actions";
     if (s_sel < s_count && !s_entries[s_sel].is_special) {
-        snprintf(hdr, sizeof(hdr), "%.22s", s_entries[s_sel].name);
-    } else {
-        snprintf(hdr, sizeof(hdr), "FILE MENU");
+        snprintf(peek, sizeof(peek), "%.20s", s_entries[s_sel].name);
     }
-    byok_gfx_statusbar_icons(hdr, wifi, bt, batt_pct, charging);
-    fm_sync_targets();
-    int sx = ui_roundi(s_act_anim.slide_x.val);
+    metro_draw_sub_header("menu", peek, wifi, bt, batt_pct, charging);
+
     for (int i = 0; i < 5; i++) {
-        int y = 14 + i * 10;
-        byok_gfx_str_ui_clip(8 + sx, y, ACTS[i], 4, 11, 234, 67, false);
+        metro_draw_row(112 + i * 76, 76, ACTS[i], SUBS[i], NULL, (i == s_act_sel));
     }
-    if (s_act_anim.inited) {
-        byok_gfx_invert_round_rect_clip(
-            4 + sx, ui_roundi(s_act_anim.cur_y.val),
-            ui_roundi(s_act_anim.cur_w.val), 9, 2,
-            0, 11, 234, 67);
-    }
-    draw_footer("EXEC:Select   PWR:Cancel");
+    metro_draw_bottom_bar("BACK", "REFRESH", NULL, NULL);
     byok_lcd_flush();
 }
 
-static void render_delete_confirm(void) {
+static void render_delete_confirm(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
-    byok_gfx_statusbar("CONFIRM DELETE", "");
-    byok_gfx_str_ui(8, 22, "Delete permanently?", false);
+    metro_draw_sub_header("delete", "confirm", wifi, bt, batt_pct, charging);
+
+    byok_gfx_round_rect(24, 150, BYOK_LCD_W - 48, 220, 8, true);
+    metro_item_str_clip(44, 178, "delete permanently?", 40, 160, BYOK_LCD_W - 40, 220, true, false);
     if (s_sel < s_count) {
-        byok_gfx_str_ui_max(8, 36, s_entries[s_sel].name, BYOK_LCD_W - 8, false);
+        metro_item_str_clip(44, 228, s_entries[s_sel].name, 40, 220, BYOK_LCD_W - 40, 270, false, false);
     }
-    draw_footer("EXEC / Y: Delete    PWR / N: Cancel");
+    metro_sub_str_clip(44, 286, "this action cannot be undone.", 40, 270, BYOK_LCD_W - 40, 330, false);
+
+    // Large direct touch confirmation buttons
+    byok_gfx_round_rect(24, 410, 206, 72, 6, true);
+    byok_gfx_str_ui_s(90, 439, "CANCEL", 2, false);
+
+    byok_gfx_fill_round_rect(250, 410, 206, 72, 6, true);
+    byok_gfx_str_ui_s(316, 439, "DELETE", 2, true);
+
+    metro_draw_bottom_bar("CANCEL", "DELETE", NULL, NULL);
     byok_lcd_flush();
 }
 
-static void render_name_input(void) {
+static void render_name_input(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
-    byok_gfx_statusbar(s_name_is_dir ? "NEW FOLDER" : "NEW FILE", "");
-    byok_gfx_rect(4, 18, 232, 13, true);
-    int cx = byok_gfx_str_ui_max(8, 22, s_name_buf, 228, false);
-    if (cx < 230) byok_gfx_fill_rect(cx, 22, 4, 6, true);
+    metro_draw_sub_header(s_name_is_dir ? "new folder" : "new file", NULL,
+                          wifi, bt, batt_pct, charging);
 
-    char p[56];
-    snprintf(p, sizeof(p), "Char:[%c]  UP/DN:Pick  EXEC:+  LIGHT:Del",
-             NAME_CHARSET[s_picker_idx]);
-    byok_gfx_str_ui_max(4, 40, p, BYOK_LCD_W - 4, false);
-    byok_gfx_str_ui(4, 52, "Or type name on BLE / USB keyboard", false);
-    draw_footer("HOLD EXEC / Enter: Create    PWR / Esc: Back");
+    metro_sub_str_clip(24, 114, s_name_is_dir ? "folder name:" : "file name (e.g. config.json):",
+                       20, 108, BYOK_LCD_W - 20, 144, false);
+
+    byok_gfx_round_rect(24, 148, BYOK_LCD_W - 48, 60, 6, true);
+    int vis_start = (s_name_len > 28) ? (s_name_len - 28) : 0;
+    byok_gfx_str7x12_s_max(38, 166, s_name_buf + vis_start, BYOK_LCD_W - 56, 2, false);
+    int cur_x = 38 + (s_name_len - vis_start) * 14;
+    if (cur_x < BYOK_LCD_W - 44) byok_gfx_fill_rect(cur_x + 2, 164, 4, 28, true);
+
+    metro_sub_str_clip(24, 232, "tap keys below or type on ble/usb keyboard",
+                       20, 224, BYOK_LCD_W - 20, 260, false);
+
+    touch_kbd_draw(s_kbd_layer, "MAKE");
+    metro_draw_bottom_bar("CANCEL", "CLEAR", "REFRESH", "CREATE");
     byok_lcd_flush();
 }
 
-static void render_editor(void) {
+static void render_editor(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
     int ln = 0, col = 0;
     ed_pos_to_lc(s_ed_pos, &ln, &col);
 
-    char left[40], right[32];
-    snprintf(left, sizeof(left), "%.26s%s", s_ed_name, s_ed_dirty ? "*" : "");
+    char peek[32];
     int64_t now = esp_timer_get_time() / 1000LL;
     if (now < s_ed_saved_until_ms) {
-        snprintf(right, sizeof(right), "SAVED!");
+        snprintf(peek, sizeof(peek), "saved!");
     } else {
-        snprintf(right, sizeof(right), "L%d:C%d", ln + 1, col + 1);
+        snprintf(peek, sizeof(peek), "L%d:C%d%s", ln + 1, col + 1, s_ed_dirty ? "*" : "");
     }
-    byok_gfx_statusbar(left, right);
+    char low_name[36];
+    metro_to_lower(s_ed_name, low_name, sizeof(low_name));
+    metro_draw_sub_header(low_name, peek, wifi, bt, batt_pct, charging);
 
     // Find byte offset of s_ed_top line
     size_t i = 0;
@@ -520,95 +509,112 @@ static void render_editor(void) {
         if (s_ed_buf[i++] == '\n') cur_ln++;
     }
 
-    for (int r = 0; r < ED_ROWS; r++) {
-        int py = 13 + r * 7;
+    int vr = ed_vis_rows();
+    for (int r = 0; r < vr; r++) {
+        int py = ED_Y0 + r * ED_CELL_H;
         int c = 0;
-        // Skip s_ed_left columns on this line
         while (i < s_ed_len && s_ed_buf[i] != '\n' && c < s_ed_left) {
             i++;
             c++;
         }
-        // Draw up to ED_COLS visible characters
         for (int vc = 0; vc < ED_COLS; vc++) {
             bool is_cur = (cur_ln == ln && (s_ed_left + vc) == col);
             char ch = ' ';
-            if (i < s_ed_len && s_ed_buf[i] != '\n') {
-                ch = s_ed_buf[i++];
-            }
+            if (i < s_ed_len && s_ed_buf[i] != '\n') ch = s_ed_buf[i++];
             if (ch != ' ' || is_cur) {
-                byok_gfx_char5x7(vc * 5, py, ch, is_cur);
+                byok_gfx_char5x7_s(10 + vc * ED_CELL_W, py, ch, 2, is_cur);
             }
         }
-        // Advance past rest of line to next '\n'
         while (i < s_ed_len && s_ed_buf[i] != '\n') i++;
-        if (i < s_ed_len && s_ed_buf[i] == '\n') {
-            i++;
-            cur_ln++;
-        } else {
-            // Even if EOF reached, keep cur_ln advancing so empty trailing lines don't repeat cursor
-            cur_ln++;
-        }
+        if (i < s_ed_len && s_ed_buf[i] == '\n') i++;
+        cur_ln++;
     }
 
-    // Subtle edit overlays
     if (s_mode == FM_ED_MENU) {
         static const char *EM[6] = {
-            "Save File (^S)",
-            "Save & Exit",
-            "Insert Char (Buttons)",
-            "Delete Char",
-            "Insert Newline",
-            "Discard & Exit",
+            "save file (^s)",
+            "save & exit",
+            "toggle touch keyboard",
+            "delete char",
+            "insert newline",
+            "discard & exit",
         };
-        byok_gfx_fill_rect(44, 6, 152, 68, false);
-        byok_gfx_rect(44, 6, 152, 68, true);
+        byok_gfx_fill_rect(36, 140, BYOK_LCD_W - 72, 430, false);
+        byok_gfx_round_rect(36, 140, BYOK_LCD_W - 72, 430, 8, true);
+        byok_gfx_round_rect(38, 142, BYOK_LCD_W - 76, 426, 7, true);
         for (int k = 0; k < 6; k++) {
-            int y = 10 + k * 10;
-            if (k == s_ed_menu_sel) draw_ptr(49, y);
-            byok_gfx_str_ui(55, y, EM[k], false);
+            int ry = 156 + k * 66;
+            if (k == s_ed_menu_sel) byok_gfx_fill_rect(48, ry + 8, 6, 48, true);
+            metro_item_str_clip(66, ry + 18, EM[k], 60, ry, BYOK_LCD_W - 50, ry + 62, (k == s_ed_menu_sel), false);
+            if (k < 5) byok_gfx_hline(56, ry + 64, BYOK_LCD_W - 112, true);
         }
-    } else if (s_mode == FM_ED_PICK_CHAR) {
-        byok_gfx_fill_rect(0, 67, BYOK_LCD_W, 13, false);
-        byok_gfx_hline(0, 67, BYOK_LCD_W, true);
-        char bar[64];
-        snprintf(bar, sizeof(bar), "Ins:[%c]  UP/DN:Pick  EXEC:+  LIGHT:Del  PWR:Done",
-                 ED_CHARSET[s_picker_idx]);
-        byok_gfx_str_ui_max(4, 71, bar, BYOK_LCD_W - 4, false);
+        metro_draw_bottom_bar("BACK", NULL, NULL, NULL);
     } else if (s_mode == FM_ED_SAVE_CONFIRM) {
-        byok_gfx_fill_rect(26, 20, 188, 40, false);
-        byok_gfx_rect(26, 20, 188, 40, true);
-        byok_gfx_str_ui(34, 26, "Unsaved changes!", false);
-        byok_gfx_str_ui(34, 38, "EXEC/Y:Save  LIGHT/N:Discard", false);
-        byok_gfx_str_ui(34, 49, "PWR/Esc:Stay in editor", false);
-    }
+        byok_gfx_fill_rect(36, 200, BYOK_LCD_W - 72, 240, false);
+        byok_gfx_round_rect(36, 200, BYOK_LCD_W - 72, 240, 8, true);
+        byok_gfx_round_rect(38, 202, BYOK_LCD_W - 76, 236, 7, true);
+        metro_item_str_clip(60, 232, "unsaved changes", 50, 220, BYOK_LCD_W - 50, 276, true, false);
+        metro_sub_str_clip(60, 282, "save before closing file?", 50, 276, BYOK_LCD_W - 50, 316, false);
 
+        byok_gfx_round_rect(58, 344, 170, 62, 6, true);
+        byok_gfx_str_ui_s(96, 369, "DISCARD", 2, false);
+        byok_gfx_fill_round_rect(252, 344, 170, 62, 6, true);
+        byok_gfx_str_ui_s(298, 369, "SAVE", 2, true);
+
+        metro_draw_bottom_bar("DISCARD", "STAY", "SAVE & EXIT", NULL);
+    } else {
+        if (s_ed_kbd) {
+            touch_kbd_draw(s_kbd_layer, "RET");
+        }
+        metro_draw_bottom_bar("SAVE", s_ed_kbd ? "HIDE KBD" : "KBD", "MENU", "EXIT");
+    }
     byok_lcd_flush();
 }
 
 static void render_server(bool wifi, bool bt, int batt_pct, bool charging) {
     byok_gfx_clear(true);
-    byok_gfx_statusbar_icons("WI-FI FILE SERVER", wifi, bt, batt_pct, charging);
+    metro_draw_sub_header("wi-fi share", "web/dav", wifi, bt, batt_pct, charging);
 
     if (!wifi) {
-        byok_gfx_str_ui(6, 22, "Wi-Fi is offline!", false);
-        byok_gfx_str_ui(6, 36, "Enable in Settings -> Wi-Fi Setup.", false);
-        draw_footer("EXEC:Retry Wi-Fi   PWR:Back");
+        byok_gfx_round_rect(24, 140, BYOK_LCD_W - 48, 220, 8, true);
+        metro_item_str_clip(44, 174, "wi-fi is offline", 40, 160, BYOK_LCD_W - 40, 214, true, false);
+        metro_sub_str_clip(44, 224, "connect to a 2.4ghz network in system -> wi-fi setup",
+                           40, 214, BYOK_LCD_W - 40, 260, false);
+        metro_sub_str_clip(44, 260, "or tap retry below to join saved wi-fi.",
+                           40, 254, BYOK_LCD_W - 40, 296, false);
+        metro_draw_bottom_bar("BACK", "RETRY WI-FI", "REFRESH", NULL);
     } else {
-        char ip[24] = "0.0.0.0", last[64] = "";
+        char ip[24] = "0.0.0.0", last[64] = "ready";
         uint32_t reqs = 0;
         byok_wifi_get_ip(ip, sizeof(ip));
         web_files_get_status(last, sizeof(last), &reqs);
 
-        char l1[48], l2[48], l3[72];
-        snprintf(l1, sizeof(l1), "Web UI:  http://%s/", ip);
-        snprintf(l2, sizeof(l2), "WebDAV:  http://%s/dav/", ip);
-        snprintf(l3, sizeof(l3), "Reqs:%lu  %.36s", (unsigned long)reqs, last);
+        char u1[56], u2[56], stat[80];
+        snprintf(u1, sizeof(u1), "http://%s/", ip);
+        snprintf(u2, sizeof(u2), "http://%s/dav/", ip);
+        snprintf(stat, sizeof(stat), "requests: %lu   last: %.32s", (unsigned long)reqs, last);
 
-        byok_gfx_str_ui(6, 15, l1, false);
-        byok_gfx_str_ui(6, 27, l2, false);
-        byok_gfx_str_ui(6, 39, "Finder: Cmd+K -> WebDAV URL (R/W)", false);
-        byok_gfx_str_ui_max(6, 52, l3, BYOK_LCD_W - 6, false);
-        draw_footer("EXEC:Keep in BG   PWR:Stop & Back");
+        // Card 1: Browser Web UI
+        byok_gfx_round_rect(24, 128, BYOK_LCD_W - 48, 122, 8, true);
+        byok_gfx_str_ui_s(42, 146, "BROWSER WEB UI (UPLOAD / EDIT)", 2, false);
+        metro_item_str_clip(42, 184, u1, 36, 174, BYOK_LCD_W - 36, 232, true, false);
+
+        // Card 2: WebDAV Mount
+        byok_gfx_round_rect(24, 274, BYOK_LCD_W - 48, 144, 8, true);
+        byok_gfx_str_ui_s(42, 292, "WEBDAV DRIVE (MACOS / WINDOWS)", 2, false);
+        metro_item_str_clip(42, 330, u2, 36, 320, BYOK_LCD_W - 36, 376, true, false);
+        metro_sub_str_clip(42, 378, "finder: cmd+k -> paste url -> connect as guest",
+                           36, 372, BYOK_LCD_W - 36, 410, false);
+
+        // Live status
+        byok_gfx_round_rect(24, 444, BYOK_LCD_W - 48, 110, 8, true);
+        byok_gfx_str_ui_s(42, 464, web_files_is_running() ? "STATUS: SERVER ACTIVE" : "STATUS: STOPPED", 2, false);
+        metro_sub_str_clip(42, 502, stat, 36, 492, BYOK_LCD_W - 36, 536, false);
+
+        metro_sub_str_clip(24, 590, "tip: tap keep in bg to browse files while server stays on.",
+                           20, 580, BYOK_LCD_W - 20, 626, false);
+
+        metro_draw_bottom_bar("STOP & BACK", "KEEP IN BG", "REFRESH", NULL);
     }
     byok_lcd_flush();
 }
@@ -618,8 +624,6 @@ void file_mgr_open(void) {
     s_mode = FM_BROWSE;
     s_sel = s_scroll = 0;
     reload_dir();
-    ui_list_anim_enter(&s_fm_anim, 34.0f);
-    fm_sync_targets();
 }
 
 void file_mgr_close(void) {
@@ -627,16 +631,20 @@ void file_mgr_close(void) {
     s_mode = FM_BROWSE;
 }
 
+bool file_mgr_anim_step(float dt) {
+    (void)dt;
+    return false; // Zero animations on E-Ink!
+}
+
 void file_mgr_render(bool wifi, bool bt, int batt_pct, bool charging) {
     switch (s_mode) {
         case FM_BROWSE:          render_browse(wifi, bt, batt_pct, charging); break;
         case FM_ACTION:          render_action(wifi, bt, batt_pct, charging); break;
-        case FM_DELETE_CONFIRM:  render_delete_confirm(); break;
-        case FM_NAME_INPUT:      render_name_input(); break;
+        case FM_DELETE_CONFIRM:  render_delete_confirm(wifi, bt, batt_pct, charging); break;
+        case FM_NAME_INPUT:      render_name_input(wifi, bt, batt_pct, charging); break;
         case FM_EDITOR:
         case FM_ED_MENU:
-        case FM_ED_PICK_CHAR:
-        case FM_ED_SAVE_CONFIRM: render_editor(); break;
+        case FM_ED_SAVE_CONFIRM: render_editor(wifi, bt, batt_pct, charging); break;
         case FM_SERVER:          render_server(wifi, bt, batt_pct, charging); break;
     }
 }
@@ -660,43 +668,36 @@ static void browse_activate(bool open_menu) {
         return;
     }
     if (e->is_special && e->special_id == 2) {
-        char *slash = strrchr(s_dir, '/');
-        if (slash && slash > s_dir + strlen(BYOK_SD_MOUNT) - 1) *slash = 0;
-        if (strlen(s_dir) < strlen(BYOK_SD_MOUNT)) snprintf(s_dir, sizeof(s_dir), "%s", BYOK_SD_MOUNT);
-        s_sel = s_scroll = 0;
-        reload_dir();
+        go_parent_dir();
         return;
     }
-    char full[256];
+    char full[360];
     join_path(s_dir, e->name, full, sizeof(full));
     if (e->is_dir) {
-        snprintf(s_dir, sizeof(s_dir), "%.191s", full);
+        snprintf(s_dir, sizeof(s_dir), "%.255s", full);
         s_sel = s_scroll = 0;
         reload_dir();
     } else if (!is_binary_ext(e->name) && e->size <= ED_MAX_BYTES - 1024) {
         if (!ed_open_file(full, e->name)) {
-            byok_gfx_toast("EDITOR", "Failed to open file", "");
+            metro_toast("EDITOR", "Failed to open file", "");
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     } else {
-        s_act_sel = 3; // Binary/large -> offer action menu (Delete / Wi-Fi Share)
+        s_act_sel = 3; // Binary/ebook -> action menu (Delete / Wi-Fi Share)
         s_mode = FM_ACTION;
     }
 }
 
 static void exec_file_action(void) {
     if (s_act_sel == 0) {
-        // Open / Edit
         if (s_sel < s_count && !s_entries[s_sel].is_special) {
             if (s_entries[s_sel].is_dir) {
                 browse_activate(false);
                 s_mode = FM_BROWSE;
             } else {
-                char full[256];
+                char full[360];
                 join_path(s_dir, s_entries[s_sel].name, full, sizeof(full));
-                if (!ed_open_file(full, s_entries[s_sel].name)) {
-                    s_mode = FM_BROWSE;
-                }
+                if (!ed_open_file(full, s_entries[s_sel].name)) s_mode = FM_BROWSE;
             }
         } else {
             s_mode = FM_BROWSE;
@@ -705,7 +706,7 @@ static void exec_file_action(void) {
         s_name_is_dir = (s_act_sel == 2);
         s_name_buf[0] = 0;
         s_name_len = 0;
-        s_picker_idx = 0;
+        s_kbd_layer = TKBD_LOWER;
         s_mode = FM_NAME_INPUT;
     } else if (s_act_sel == 3) {
         if (s_sel < s_count && !s_entries[s_sel].is_special) {
@@ -723,7 +724,7 @@ static void submit_new_name(void) {
         s_mode = FM_BROWSE;
         return;
     }
-    char full[256];
+    char full[360];
     join_path(s_dir, s_name_buf, full, sizeof(full));
     if (s_name_is_dir) {
         mkdir(full, 0775);
@@ -733,37 +734,46 @@ static void submit_new_name(void) {
         FILE *f = fopen(full, "wb");
         if (f) fclose(f);
         reload_dir();
-        if (!ed_open_file(full, s_name_buf)) {
-            s_mode = FM_BROWSE;
-        }
+        if (!ed_open_file(full, s_name_buf)) s_mode = FM_BROWSE;
     }
+}
+
+static void do_delete_selected(void) {
+    if (s_sel < s_count && !s_entries[s_sel].is_special) {
+        char full[360];
+        join_path(s_dir, s_entries[s_sel].name, full, sizeof(full));
+        rm_rf_local(full);
+        reload_dir();
+    }
+    s_mode = FM_BROWSE;
 }
 
 static void exec_ed_menu(void) {
     switch (s_ed_menu_sel) {
-        case 0: // Save
+        case 0:
             ed_save_file();
             s_mode = FM_EDITOR;
             break;
-        case 1: // Save & Exit
+        case 1:
             ed_save_file();
             ed_free_buf();
             reload_dir();
             s_mode = FM_BROWSE;
             break;
-        case 2: // Insert Char (Buttons)
-            s_picker_idx = 1;
-            s_mode = FM_ED_PICK_CHAR;
+        case 2:
+            s_ed_kbd = !s_ed_kbd;
+            ed_sync_viewport();
+            s_mode = FM_EDITOR;
             break;
-        case 3: // Delete Char
+        case 3:
             ed_backspace();
             s_mode = FM_EDITOR;
             break;
-        case 4: // Insert Newline
+        case 4:
             ed_insert_char('\n');
             s_mode = FM_EDITOR;
             break;
-        case 5: // Discard & Exit
+        case 5:
             ed_free_buf();
             reload_dir();
             s_mode = FM_BROWSE;
@@ -771,137 +781,247 @@ static void exec_ed_menu(void) {
     }
 }
 
-bool file_mgr_handle_btn(const byok_btn_event_t *bev) {
+// ============================================================================
+// Touch Input Handler (Primary on PaperMono-Lite)
+// ============================================================================
+bool file_mgr_handle_touch(const m5p_touch_event_t *tev) {
+    if (!tev || tev->kind == M5P_TOUCH_NONE) return true;
+    int x = tev->x;
+    int y = tev->y;
+    int sw = BYOK_LCD_W;
+    int sh = BYOK_LCD_H;
+    bool is_tap = (tev->kind == M5P_TOUCH_TAP);
+    bool is_long = (tev->kind == M5P_TOUCH_LONG);
+
+    // Top-left back arrow tap (x < 72, y < 96)
+    if (is_tap && x < 72 && y >= 36 && y < 96) {
+        if (s_mode == FM_BROWSE) {
+            return go_parent_dir();
+        } else if (s_mode == FM_EDITOR) {
+            if (s_ed_dirty) s_mode = FM_ED_SAVE_CONFIRM;
+            else { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+            return true;
+        } else if (s_mode == FM_ED_MENU || s_mode == FM_ED_SAVE_CONFIRM) {
+            s_mode = FM_EDITOR;
+            return true;
+        } else if (s_mode == FM_SERVER) {
+            reload_dir();
+            s_mode = FM_BROWSE;
+            return true;
+        } else {
+            s_mode = FM_BROWSE;
+            return true;
+        }
+    }
+
     if (s_mode == FM_BROWSE) {
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            if (s_count > 0) s_sel = (s_sel + s_count - 1) % s_count;
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            if (s_count > 0) s_sel = (s_sel + 1) % s_count;
-        } else if (bev->id == BYOK_BTN_EXECUTE && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_LONG)) {
-            browse_activate(bev->kind == BYOK_BTN_EVT_LONG);
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            byok_backlight_cycle();
-            byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            if (!is_root_dir()) {
-                char *slash = strrchr(s_dir, '/');
-                if (slash && slash > s_dir + strlen(BYOK_SD_MOUNT) - 1) *slash = 0;
-                if (strlen(s_dir) < strlen(BYOK_SD_MOUNT)) snprintf(s_dir, sizeof(s_dir), "%s", BYOK_SD_MOUNT);
-                s_sel = s_scroll = 0;
-                reload_dir();
-            } else {
-                return false; // Return to Main Menu
+        if (!byok_sd_is_mounted()) {
+            if (is_tap && y >= sh - 58) {
+                int slot = (x * 3) / sw;
+                if (slot == 0) return false;
+                if (slot == 1) reload_dir();
+                if (slot == 2) m5p_lcd_flush_full();
+            }
+            return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_UP) {
+            s_scroll += FM_VIS_ROWS;
+            if (s_scroll >= s_count) s_scroll = (s_count > FM_VIS_ROWS) ? (s_count - FM_VIS_ROWS) : 0;
+            s_sel = s_scroll;
+            clamp_browse_scroll();
+            return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_DOWN) {
+            s_scroll -= FM_VIS_ROWS;
+            if (s_scroll < 0) s_scroll = 0;
+            s_sel = s_scroll;
+            clamp_browse_scroll();
+            return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_RIGHT) {
+            return go_parent_dir();
+        }
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 4) / sw;
+            if (slot == 0) { // PREV
+                s_scroll -= FM_VIS_ROWS;
+                if (s_scroll < 0) s_scroll = 0;
+                s_sel = s_scroll;
+                clamp_browse_scroll();
+            } else if (slot == 1) { // NEXT
+                if (s_scroll + FM_VIS_ROWS < s_count) s_scroll += FM_VIS_ROWS;
+                s_sel = s_scroll;
+                clamp_browse_scroll();
+            } else if (slot == 2) { // MENU
+                browse_activate(true);
+            } else { // SHARE
+                open_wifi_share();
+            }
+            return true;
+        }
+        if ((is_tap || is_long) && y >= FM_LIST_Y0 && y < FM_LIST_Y0 + FM_VIS_ROWS * FM_ROW_H) {
+            int row = (y - FM_LIST_Y0) / FM_ROW_H;
+            int idx = s_scroll + row;
+            if (idx >= 0 && idx < s_count) {
+                s_sel = idx;
+                browse_activate(is_long);
             }
         }
     } else if (s_mode == FM_ACTION) {
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_act_sel = (s_act_sel + 4) % 5;
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_act_sel = (s_act_sel + 1) % 5;
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 2) / sw;
+            if (slot == 0) s_mode = FM_BROWSE;
+            else m5p_lcd_flush_full();
+        } else if (is_tap && y >= 112 && y < 112 + 5 * 76) {
+            s_act_sel = (y - 112) / 76;
             exec_file_action();
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            s_mode = FM_BROWSE;
         }
     } else if (s_mode == FM_DELETE_CONFIRM) {
-        if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            if (s_sel < s_count && !s_entries[s_sel].is_special) {
-                char full[256];
-                join_path(s_dir, s_entries[s_sel].name, full, sizeof(full));
-                rm_rf_local(full);
-                reload_dir();
+        if (is_tap) {
+            if (y >= 410 && y <= 486) {
+                if (x < sw / 2) s_mode = FM_BROWSE;
+                else do_delete_selected();
+            } else if (y >= sh - 58) {
+                if (x < sw / 2) s_mode = FM_BROWSE;
+                else do_delete_selected();
             }
-            s_mode = FM_BROWSE;
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            s_mode = FM_BROWSE;
         }
     } else if (s_mode == FM_NAME_INPUT) {
-        int n = (int)strlen(NAME_CHARSET);
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_picker_idx = (s_picker_idx + n - 1) % n;
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_picker_idx = (s_picker_idx + 1) % n;
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_LONG) {
-            submit_new_name();
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            if (s_name_len < 60) {
-                s_name_buf[s_name_len++] = NAME_CHARSET[s_picker_idx];
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 4) / sw;
+            if (slot == 0) s_mode = FM_BROWSE;
+            else if (slot == 1) { s_name_len = 0; s_name_buf[0] = 0; }
+            else if (slot == 2) m5p_lcd_flush_full();
+            else submit_new_name();
+        } else if (is_tap) {
+            int k = touch_kbd_hit(x, y, &s_kbd_layer);
+            if (k == '\n') submit_new_name();
+            else if (k == '\b') { if (s_name_len > 0) s_name_buf[--s_name_len] = 0; }
+            else if (k >= 32 && k <= 126 && k != '/' && s_name_len < 72) {
+                s_name_buf[s_name_len++] = (char)k;
                 s_name_buf[s_name_len] = 0;
             }
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            if (s_name_len > 0) s_name_buf[--s_name_len] = 0;
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            s_mode = FM_BROWSE;
         }
     } else if (s_mode == FM_EDITOR) {
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            ed_move_vertical(-1);
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            ed_move_vertical(1);
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            s_ed_menu_sel = 0;
-            s_mode = FM_ED_MENU;
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            byok_backlight_cycle();
-            byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            if (s_ed_dirty) {
-                s_mode = FM_ED_SAVE_CONFIRM;
+        if (tev->kind == M5P_TOUCH_SWIPE_UP) {
+            ed_move_vertical(ed_vis_rows() / 2);
+            return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_DOWN) {
+            ed_move_vertical(-(ed_vis_rows() / 2));
+            return true;
+        }
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 4) / sw;
+            if (slot == 0) {
+                ed_save_file();
+            } else if (slot == 1) {
+                s_ed_kbd = !s_ed_kbd;
+                ed_sync_viewport();
+            } else if (slot == 2) {
+                s_ed_menu_sel = 0;
+                s_mode = FM_ED_MENU;
             } else {
-                ed_free_buf();
-                reload_dir();
-                s_mode = FM_BROWSE;
+                if (s_ed_dirty) s_mode = FM_ED_SAVE_CONFIRM;
+                else { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
             }
+        } else if (is_tap && s_ed_kbd && y >= TOUCH_KBD_Y0 - 4 && y < TOUCH_KBD_Y1) {
+            int k = touch_kbd_hit(x, y, &s_kbd_layer);
+            if (k == '\n') ed_insert_char('\n');
+            else if (k == '\b') ed_backspace();
+            else if (k >= 32 && k <= 126) ed_insert_char((char)k);
+        } else if (is_tap && y >= ED_Y0 && y < ED_Y0 + ed_vis_rows() * ED_CELL_H) {
+            int row = (y - ED_Y0) / ED_CELL_H;
+            int col = (x - 10) / ED_CELL_W;
+            if (col < 0) col = 0;
+            if (col >= ED_COLS) col = ED_COLS - 1;
+            s_ed_pos = ed_lc_to_pos(s_ed_top + row, s_ed_left + col);
+            ed_sync_viewport();
         }
     } else if (s_mode == FM_ED_MENU) {
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_ed_menu_sel = (s_ed_menu_sel + 5) % 6;
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_ed_menu_sel = (s_ed_menu_sel + 1) % 6;
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            exec_ed_menu();
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
+        if (is_tap && y >= sh - 58) {
             s_mode = FM_EDITOR;
-        }
-    } else if (s_mode == FM_ED_PICK_CHAR) {
-        int n = (int)strlen(ED_CHARSET);
-        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_picker_idx = (s_picker_idx + n - 1) % n;
-        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
-            s_picker_idx = (s_picker_idx + 1) % n;
-        } else if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            ed_insert_char(ED_CHARSET[s_picker_idx]);
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            ed_backspace();
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
+        } else if (is_tap && y >= 156 && y < 156 + 6 * 66) {
+            s_ed_menu_sel = (y - 156) / 66;
+            exec_ed_menu();
+        } else if (is_tap) {
             s_mode = FM_EDITOR;
         }
     } else if (s_mode == FM_ED_SAVE_CONFIRM) {
-        if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
-            ed_save_file();
-            ed_free_buf();
-            reload_dir();
-            s_mode = FM_BROWSE;
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            ed_free_buf();
-            reload_dir();
-            s_mode = FM_BROWSE;
-        } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
-            s_mode = FM_EDITOR;
+        if (is_tap) {
+            if (y >= 344 && y <= 410) {
+                if (x < sw / 2) { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+                else { ed_save_file(); ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+            } else if (y >= sh - 58) {
+                int slot = (x * 3) / sw;
+                if (slot == 0) { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+                else if (slot == 1) s_mode = FM_EDITOR;
+                else { ed_save_file(); ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+            }
         }
     } else if (s_mode == FM_SERVER) {
-        if (bev->id == BYOK_BTN_EXECUTE && bev->kind == BYOK_BTN_EVT_PRESS) {
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 3) / sw;
             if (!byok_wifi_is_connected()) {
-                open_wifi_share();
+                if (slot == 0) { reload_dir(); s_mode = FM_BROWSE; }
+                else if (slot == 1) open_wifi_share();
+                else m5p_lcd_flush_full();
             } else {
-                // Keep Wi-Fi server running in background!
-                reload_dir();
-                s_mode = FM_BROWSE;
+                if (slot == 0) { web_files_stop(); reload_dir(); s_mode = FM_BROWSE; }
+                else if (slot == 1) { reload_dir(); s_mode = FM_BROWSE; }
+                else m5p_lcd_flush_full();
             }
-        } else if (bev->id == BYOK_BTN_LIGHT && bev->kind == BYOK_BTN_EVT_PRESS) {
-            byok_backlight_cycle();
-            byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
+        }
+    }
+    return true;
+}
+
+// ============================================================================
+// Side Button & External Keyboard Input Handlers
+// ============================================================================
+bool file_mgr_handle_btn(const byok_btn_event_t *bev) {
+    if (s_mode == FM_BROWSE) {
+        if (bev->id == BYOK_BTN_UP && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
+            if (s_count > 0) { s_sel = (s_sel + s_count - 1) % s_count; clamp_browse_scroll(); }
+        } else if (bev->id == BYOK_BTN_DOWN && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_REPEAT)) {
+            if (s_count > 0) { s_sel = (s_sel + 1) % s_count; clamp_browse_scroll(); }
+        } else if (bev->id == BYOK_BTN_EXECUTE && (bev->kind == BYOK_BTN_EVT_PRESS || bev->kind == BYOK_BTN_EVT_LONG)) {
+            browse_activate(bev->kind == BYOK_BTN_EVT_LONG);
         } else if (bev->id == BYOK_BTN_POWER && bev->kind == BYOK_BTN_EVT_PRESS) {
+            return go_parent_dir();
+        }
+    } else if (s_mode == FM_ACTION) {
+        if (bev->id == BYOK_BTN_UP) s_act_sel = (s_act_sel + 4) % 5;
+        else if (bev->id == BYOK_BTN_DOWN) s_act_sel = (s_act_sel + 1) % 5;
+        else if (bev->id == BYOK_BTN_EXECUTE) exec_file_action();
+        else if (bev->id == BYOK_BTN_POWER) s_mode = FM_BROWSE;
+    } else if (s_mode == FM_DELETE_CONFIRM) {
+        if (bev->id == BYOK_BTN_EXECUTE) do_delete_selected();
+        else if (bev->id == BYOK_BTN_POWER) s_mode = FM_BROWSE;
+    } else if (s_mode == FM_NAME_INPUT) {
+        if (bev->id == BYOK_BTN_EXECUTE) submit_new_name();
+        else if (bev->id == BYOK_BTN_POWER) s_mode = FM_BROWSE;
+    } else if (s_mode == FM_EDITOR) {
+        if (bev->id == BYOK_BTN_UP) ed_move_vertical(-5);
+        else if (bev->id == BYOK_BTN_DOWN) ed_move_vertical(5);
+        else if (bev->id == BYOK_BTN_EXECUTE) { s_ed_menu_sel = 0; s_mode = FM_ED_MENU; }
+        else if (bev->id == BYOK_BTN_POWER) {
+            if (s_ed_dirty) s_mode = FM_ED_SAVE_CONFIRM;
+            else { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+        }
+    } else if (s_mode == FM_ED_MENU) {
+        if (bev->id == BYOK_BTN_UP) s_ed_menu_sel = (s_ed_menu_sel + 5) % 6;
+        else if (bev->id == BYOK_BTN_DOWN) s_ed_menu_sel = (s_ed_menu_sel + 1) % 6;
+        else if (bev->id == BYOK_BTN_EXECUTE) exec_ed_menu();
+        else if (bev->id == BYOK_BTN_POWER) s_mode = FM_EDITOR;
+    } else if (s_mode == FM_ED_SAVE_CONFIRM) {
+        if (bev->id == BYOK_BTN_EXECUTE) { ed_save_file(); ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+        else if (bev->id == BYOK_BTN_POWER) s_mode = FM_EDITOR;
+    } else if (s_mode == FM_SERVER) {
+        if (bev->id == BYOK_BTN_EXECUTE) {
+            if (!byok_wifi_is_connected()) open_wifi_share();
+            else { reload_dir(); s_mode = FM_BROWSE; }
+        } else if (bev->id == BYOK_BTN_POWER) {
             web_files_stop();
             reload_dir();
             s_mode = FM_BROWSE;
@@ -912,26 +1032,13 @@ bool file_mgr_handle_btn(const byok_btn_event_t *bev) {
 
 bool file_mgr_handle_key(const byok_key_t *kev) {
     if (s_mode == FM_BROWSE) {
-        if (kev->kind == BYOK_KEY_UP && s_count > 0) {
-            s_sel = (s_sel + s_count - 1) % s_count;
-        } else if (kev->kind == BYOK_KEY_DOWN && s_count > 0) {
-            s_sel = (s_sel + 1) % s_count;
-        } else if (kev->kind == BYOK_KEY_ENTER) {
-            browse_activate(false);
-        } else if (kev->kind == BYOK_KEY_TAB || kev->kind == BYOK_KEY_F2) {
-            browse_activate(true);
-        } else if (kev->kind == BYOK_KEY_DEL) {
-            if (s_sel < s_count && !s_entries[s_sel].is_special) s_mode = FM_DELETE_CONFIRM;
-        } else if (kev->kind == BYOK_KEY_ESC || kev->kind == BYOK_KEY_BKSP) {
-            if (!is_root_dir()) {
-                char *slash = strrchr(s_dir, '/');
-                if (slash && slash > s_dir + strlen(BYOK_SD_MOUNT) - 1) *slash = 0;
-                if (strlen(s_dir) < strlen(BYOK_SD_MOUNT)) snprintf(s_dir, sizeof(s_dir), "%s", BYOK_SD_MOUNT);
-                s_sel = s_scroll = 0;
-                reload_dir();
-            } else if (kev->kind == BYOK_KEY_ESC) {
-                return false;
-            }
+        if (kev->kind == BYOK_KEY_UP && s_count > 0) { s_sel = (s_sel + s_count - 1) % s_count; clamp_browse_scroll(); }
+        else if (kev->kind == BYOK_KEY_DOWN && s_count > 0) { s_sel = (s_sel + 1) % s_count; clamp_browse_scroll(); }
+        else if (kev->kind == BYOK_KEY_ENTER) browse_activate(false);
+        else if (kev->kind == BYOK_KEY_TAB || kev->kind == BYOK_KEY_F2) browse_activate(true);
+        else if (kev->kind == BYOK_KEY_DEL && s_sel < s_count && !s_entries[s_sel].is_special) s_mode = FM_DELETE_CONFIRM;
+        else if (kev->kind == BYOK_KEY_ESC || kev->kind == BYOK_KEY_BKSP) {
+            if (!go_parent_dir() && kev->kind == BYOK_KEY_ESC) return false;
         }
     } else if (s_mode == FM_ACTION) {
         if (kev->kind == BYOK_KEY_UP) s_act_sel = (s_act_sel + 4) % 5;
@@ -939,75 +1046,36 @@ bool file_mgr_handle_key(const byok_key_t *kev) {
         else if (kev->kind == BYOK_KEY_ENTER) exec_file_action();
         else if (kev->kind == BYOK_KEY_ESC) s_mode = FM_BROWSE;
     } else if (s_mode == FM_DELETE_CONFIRM) {
-        if (kev->kind == BYOK_KEY_ENTER || (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'y' || kev->ch == 'Y'))) {
-            if (s_sel < s_count && !s_entries[s_sel].is_special) {
-                char full[256];
-                join_path(s_dir, s_entries[s_sel].name, full, sizeof(full));
-                rm_rf_local(full);
-                reload_dir();
-            }
-            s_mode = FM_BROWSE;
-        } else if (kev->kind == BYOK_KEY_ESC || (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'n' || kev->ch == 'N'))) {
-            s_mode = FM_BROWSE;
-        }
+        if (kev->kind == BYOK_KEY_ENTER || (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'y' || kev->ch == 'Y'))) do_delete_selected();
+        else if (kev->kind == BYOK_KEY_ESC || (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'n' || kev->ch == 'N'))) s_mode = FM_BROWSE;
     } else if (s_mode == FM_NAME_INPUT) {
-        if (kev->kind == BYOK_KEY_ENTER) {
-            submit_new_name();
-        } else if (kev->kind == BYOK_KEY_ESC) {
-            s_mode = FM_BROWSE;
-        } else if (kev->kind == BYOK_KEY_BKSP) {
-            if (s_name_len > 0) s_name_buf[--s_name_len] = 0;
-        } else if (kev->kind == BYOK_KEY_CHAR && !kev->ctrl && kev->ch >= 32 && kev->ch <= 126 && kev->ch != '/' && s_name_len < 60) {
+        if (kev->kind == BYOK_KEY_ENTER) submit_new_name();
+        else if (kev->kind == BYOK_KEY_ESC) s_mode = FM_BROWSE;
+        else if (kev->kind == BYOK_KEY_BKSP) { if (s_name_len > 0) s_name_buf[--s_name_len] = 0; }
+        else if (kev->kind == BYOK_KEY_CHAR && !kev->ctrl && kev->ch >= 32 && kev->ch <= 126 && kev->ch != '/' && s_name_len < 72) {
             s_name_buf[s_name_len++] = kev->ch;
             s_name_buf[s_name_len] = 0;
         }
-    } else if (s_mode == FM_EDITOR || s_mode == FM_ED_PICK_CHAR) {
+    } else if (s_mode == FM_EDITOR) {
         if (kev->ctrl && kev->kind == BYOK_KEY_CHAR && (kev->ch == 0x13 || kev->ch == 's' || kev->ch == 'S')) {
-            // Ctrl+S -> Save!
             ed_save_file();
         } else if ((kev->ctrl && kev->kind == BYOK_KEY_CHAR && (kev->ch == 0x11 || kev->ch == 'q' || kev->ch == 'Q')) ||
                    kev->kind == BYOK_KEY_ESC) {
-            if (s_mode == FM_ED_PICK_CHAR) {
-                s_mode = FM_EDITOR;
-            } else if (s_ed_dirty) {
-                s_mode = FM_ED_SAVE_CONFIRM;
-            } else {
-                ed_free_buf();
-                reload_dir();
-                s_mode = FM_BROWSE;
-            }
-        } else if (kev->kind == BYOK_KEY_UP) {
-            ed_move_vertical(-1);
-        } else if (kev->kind == BYOK_KEY_DOWN) {
-            ed_move_vertical(1);
-        } else if (kev->kind == BYOK_KEY_PGUP) {
-            ed_move_vertical(-ED_ROWS);
-        } else if (kev->kind == BYOK_KEY_PGDN) {
-            ed_move_vertical(ED_ROWS);
-        } else if (kev->kind == BYOK_KEY_LEFT) {
-            if (s_ed_pos > 0) s_ed_pos--;
-            ed_sync_viewport();
-        } else if (kev->kind == BYOK_KEY_RIGHT) {
-            if (s_ed_pos < s_ed_len) s_ed_pos++;
-            ed_sync_viewport();
-        } else if (kev->kind == BYOK_KEY_HOME) {
-            while (s_ed_pos > 0 && s_ed_buf[s_ed_pos - 1] != '\n') s_ed_pos--;
-            ed_sync_viewport();
-        } else if (kev->kind == BYOK_KEY_END) {
-            while (s_ed_pos < s_ed_len && s_ed_buf[s_ed_pos] != '\n') s_ed_pos++;
-            ed_sync_viewport();
-        } else if (kev->kind == BYOK_KEY_ENTER) {
-            ed_insert_char('\n');
-        } else if (kev->kind == BYOK_KEY_TAB) {
-            ed_insert_char(' ');
-            ed_insert_char(' ');
-        } else if (kev->kind == BYOK_KEY_BKSP) {
-            ed_backspace();
-        } else if (kev->kind == BYOK_KEY_DEL) {
-            ed_delete_at();
-        } else if (kev->kind == BYOK_KEY_CHAR && !kev->ctrl && kev->ch >= 32 && kev->ch <= 126) {
-            ed_insert_char(kev->ch);
-        }
+            if (s_ed_dirty) s_mode = FM_ED_SAVE_CONFIRM;
+            else { ed_free_buf(); reload_dir(); s_mode = FM_BROWSE; }
+        } else if (kev->kind == BYOK_KEY_UP) ed_move_vertical(-1);
+        else if (kev->kind == BYOK_KEY_DOWN) ed_move_vertical(1);
+        else if (kev->kind == BYOK_KEY_PGUP) ed_move_vertical(-ed_vis_rows());
+        else if (kev->kind == BYOK_KEY_PGDN) ed_move_vertical(ed_vis_rows());
+        else if (kev->kind == BYOK_KEY_LEFT) { if (s_ed_pos > 0) s_ed_pos--; ed_sync_viewport(); }
+        else if (kev->kind == BYOK_KEY_RIGHT) { if (s_ed_pos < s_ed_len) s_ed_pos++; ed_sync_viewport(); }
+        else if (kev->kind == BYOK_KEY_HOME) { while (s_ed_pos > 0 && s_ed_buf[s_ed_pos - 1] != '\n') s_ed_pos--; ed_sync_viewport(); }
+        else if (kev->kind == BYOK_KEY_END) { while (s_ed_pos < s_ed_len && s_ed_buf[s_ed_pos] != '\n') s_ed_pos++; ed_sync_viewport(); }
+        else if (kev->kind == BYOK_KEY_ENTER) ed_insert_char('\n');
+        else if (kev->kind == BYOK_KEY_TAB) { ed_insert_char(' '); ed_insert_char(' '); }
+        else if (kev->kind == BYOK_KEY_BKSP) ed_backspace();
+        else if (kev->kind == BYOK_KEY_DEL) ed_delete_at();
+        else if (kev->kind == BYOK_KEY_CHAR && !kev->ctrl && kev->ch >= 32 && kev->ch <= 126) ed_insert_char(kev->ch);
     } else if (s_mode == FM_ED_MENU) {
         if (kev->kind == BYOK_KEY_UP) s_ed_menu_sel = (s_ed_menu_sel + 5) % 6;
         else if (kev->kind == BYOK_KEY_DOWN) s_ed_menu_sel = (s_ed_menu_sel + 1) % 6;
@@ -1015,26 +1083,15 @@ bool file_mgr_handle_key(const byok_key_t *kev) {
         else if (kev->kind == BYOK_KEY_ESC) s_mode = FM_EDITOR;
     } else if (s_mode == FM_ED_SAVE_CONFIRM) {
         if (kev->kind == BYOK_KEY_ENTER || (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'y' || kev->ch == 'Y'))) {
-            ed_save_file();
-            ed_free_buf();
-            reload_dir();
-            s_mode = FM_BROWSE;
+            ed_save_file(); ed_free_buf(); reload_dir(); s_mode = FM_BROWSE;
         } else if (kev->kind == BYOK_KEY_CHAR && (kev->ch == 'n' || kev->ch == 'N')) {
-            ed_free_buf();
-            reload_dir();
-            s_mode = FM_BROWSE;
+            ed_free_buf(); reload_dir(); s_mode = FM_BROWSE;
         } else if (kev->kind == BYOK_KEY_ESC) {
             s_mode = FM_EDITOR;
         }
     } else if (s_mode == FM_SERVER) {
-        if (kev->kind == BYOK_KEY_ENTER) {
-            reload_dir();
-            s_mode = FM_BROWSE;
-        } else if (kev->kind == BYOK_KEY_ESC) {
-            web_files_stop();
-            reload_dir();
-            s_mode = FM_BROWSE;
-        }
+        if (kev->kind == BYOK_KEY_ENTER) { reload_dir(); s_mode = FM_BROWSE; }
+        else if (kev->kind == BYOK_KEY_ESC) { web_files_stop(); reload_dir(); s_mode = FM_BROWSE; }
     }
     return true;
 }

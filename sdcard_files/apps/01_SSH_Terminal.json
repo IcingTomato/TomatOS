@@ -1,4 +1,4 @@
 {
   "name": "SSH Terminal",
-  "desc": "Portable SSH-2 VT100 terminal (48x11 / 60x13 / 40x10, BLE/USB KB)"
+  "desc": "800x480 Landscape SSH-2 VT100 (80x27 / 100x34, BLE/USB KB)"
 }

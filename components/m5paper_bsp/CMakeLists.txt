@@ -1,0 +1,35 @@
+idf_component_register(
+    SRCS
+        "src/m5p_i2c.c"
+        "src/m5p_epd.c"
+        "src/m5p_touch.c"
+        "src/m5p_power.c"
+        "src/m5p_buttons.c"
+        "src/m5p_led.c"
+        "src/m5p_sd.c"
+        "src/m5p_gfx.c"
+        "src/byok_ota.c"
+        "src/byok_wifi.c"
+        "src/byok_usb_serial.c"
+        "src/byok_keymap.c"
+        "src/byok_ble_kb.c"
+        "src/esp_hid_gap.c"
+    INCLUDE_DIRS "include"
+    REQUIRES
+        driver
+        esp_common
+        esp_event
+        esp_netif
+        esp_wifi
+        esp_timer
+        app_update
+        esp_app_format
+        fatfs
+        sdmmc
+        nvs_flash
+        json
+        log
+        bt
+        esp_hid
+        esp_coex
+)

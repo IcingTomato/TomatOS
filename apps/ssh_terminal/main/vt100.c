@@ -296,14 +296,14 @@ void vt100_deinit(vt100_t *vt) {
 void vt100_set_mode(vt100_t *vt, vt_font_mode_t font_mode) {
     vt->font_mode = font_mode;
     if (font_mode == VT_FONT_COMPACT_48X11) {
-        vt->cols = 48;
-        vt->rows = 11;
+        vt->cols = 80;
+        vt->rows = 27;
     } else if (font_mode == VT_FONT_TINY_60X13) {
-        vt->cols = 60;
-        vt->rows = 13;
+        vt->cols = 100;
+        vt->rows = 34;
     } else {
-        vt->cols = 40;
-        vt->rows = 10;
+        vt->cols = 57;
+        vt->rows = 18;
     }
     vt->scroll_top = 0;
     vt->scroll_bot = vt->rows - 1;
@@ -427,10 +427,10 @@ void vt100_feed(vt100_t *vt, const uint8_t *data, size_t len) {
 
 void vt100_render(vt100_t *vt) {
     byok_gfx_clear(true);
-    int cw = (vt->font_mode == VT_FONT_COMPACT_48X11) ? 5 : ((vt->font_mode == VT_FONT_TINY_60X13) ? 4 : 6);
-    int ch = (vt->font_mode == VT_FONT_COMPACT_48X11) ? 7 : ((vt->font_mode == VT_FONT_TINY_60X13) ? 6 : 8);
+    int cw = (vt->font_mode == VT_FONT_COMPACT_48X11) ? 10 : ((vt->font_mode == VT_FONT_TINY_60X13) ? 8 : 14);
+    int ch = (vt->font_mode == VT_FONT_COMPACT_48X11) ? 16 : ((vt->font_mode == VT_FONT_TINY_60X13) ? 13 : 24);
     int x_off = 0;
-    int y_off = (vt->font_mode == VT_FONT_STD_40X10) ? 0 : 1;
+    int y_off = 4;
 
     for (int r = 0; r < vt->rows; r++) {
         const vt_cell_t *row_cells = NULL;
@@ -440,7 +440,7 @@ void vt100_render(vt100_t *vt) {
             row_cells = vt->grid[live_r];
             is_live_row = true;
         } else if (vt->history && vt->hist_count > 0) {
-            int back = -live_r; // 1 = most recent scrolled-off line
+            int back = -live_r;
             if (back <= vt->hist_count) {
                 int hidx = (vt->hist_head - back + VT_SCROLLBACK_LINES) % VT_SCROLLBACK_LINES;
                 row_cells = &vt->history[hidx * VT_MAX_COLS];
@@ -457,19 +457,32 @@ void vt100_render(vt100_t *vt) {
             }
             char ch_c = row_cells[c].ch ? row_cells[c].ch : ' ';
             int px = x_off + c * cw;
-            if (vt->font_mode == VT_FONT_COMPACT_48X11)  byok_gfx_char5x7(px, py, ch_c, inv);
-            else if (vt->font_mode == VT_FONT_TINY_60X13) byok_gfx_char4x6(px, py, ch_c, inv);
-            else                                          byok_gfx_char6x8(px, py, ch_c, inv);
+            if (vt->font_mode == VT_FONT_COMPACT_48X11)      byok_gfx_char5x7_s(px, py, ch_c, 2, inv);
+            else if (vt->font_mode == VT_FONT_TINY_60X13)    byok_gfx_char7x12(px, py, ch_c, inv);
+            else                                             byok_gfx_char7x12_s(px, py, ch_c, 2, inv);
         }
     }
 
-    // Scrollback indicator pill in top-right when viewing history
+    // Compact bottom touch utility bar (y = 442..480) inside 800x480 landscape terminal
+    int sh = BYOK_LCD_H, sw = BYOK_LCD_W;
+    int bar_y = sh - 36;
+    byok_gfx_fill_rect(0, bar_y, sw, 36, false);
+    byok_gfx_hline(0, bar_y, sw, true);
+    static const char *keys[6] = {"CTRL+C", "ESC", "TAB", "FONT", "MENU", "FULL REF"};
+    int seg = sw / 6;
+    for (int k = 0; k < 6; k++) {
+        int x0 = k * seg;
+        if (k > 0) byok_gfx_vline(x0, bar_y + 6, 24, true);
+        int tw = byok_gfx_ui_width_s(keys[k], 2);
+        byok_gfx_str_ui_s(x0 + (seg - tw) / 2, bar_y + 12, keys[k], 2, false);
+    }
+
     if (vt->view_offset > 0) {
-        char badge[16];
-        snprintf(badge, sizeof(badge), "[-%d]", vt->view_offset);
-        int bw = (int)strlen(badge) * 4 + 4;
-        byok_gfx_fill_rect(BYOK_LCD_W - bw, 0, bw, 8, true);
-        byok_gfx_str4x6(BYOK_LCD_W - bw + 2, 1, badge, true);
+        char badge[20];
+        snprintf(badge, sizeof(badge), "SCROLL -%d", vt->view_offset);
+        int bw = byok_gfx_ui_width_s(badge, 2) + 12;
+        byok_gfx_fill_rect(sw - bw, 0, bw, 22, true);
+        byok_gfx_str_ui_s(sw - bw + 6, 5, badge, 2, true);
     }
 
     byok_lcd_flush();

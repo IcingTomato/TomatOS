@@ -1,11 +1,10 @@
-# TomatOS Partition Table (16 MB Flash)
-# Exact layout match with stock BYOK so `assets` (0x912000) is preserved
-# and the original stock BYOK firmware can be launched from SD card into ota_0!
+# TomatOS Partition Table for M5Stack PaperMono-Lite (16 MB Flash, 8 MB OPI PSRAM)
+# Keeps `factory` (4 MB) for TomatOS Launcher and two 4 MB OTA slots (`ota_0` / `ota_1`)
+# for launching SD-card .bin apps (and even the stock M5PaperMono UserDemo if desired!).
 # Name,   Type, SubType,  Offset,   Size,     Flags
-nvs,      data, nvs,      0x9000,   0x4000,
+nvs,      data, nvs,      0x9000,   0x6000,
 phy_init, data, phy,      0xf000,   0x1000,
-factory,  app,  factory,  0x10000,  0x300000,
-ota_0,    app,  ota_0,    0x310000, 0x300000,
-ota_1,    app,  ota_1,    0x610000, 0x300000,
-otadata,  data, ota,      0x910000, 0x2000,
-assets,   data, fat,      0x912000, 0x40000,
+factory,  app,  factory,  0x10000,  0x400000,
+ota_0,    app,  ota_0,    0x410000, 0x400000,
+ota_1,    app,  ota_1,    0x810000, 0x400000,
+otadata,  data, ota,      0xc10000, 0x2000,

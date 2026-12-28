@@ -4,8 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VT_MAX_COLS 60
-#define VT_MAX_ROWS 13
+#define VT_MAX_COLS 100
+#define VT_MAX_ROWS 34
 #define VT_SCROLLBACK_LINES 200
 
 typedef void (*vt_reply_fn_t)(const char *data, size_t len, void *ctx);
@@ -17,9 +17,9 @@ typedef struct {
 } vt_cell_t;
 
 typedef enum {
-    VT_FONT_COMPACT_48X11 = 0, // 5x7 TomatOS compact monospace (default: 48 cols x 11 rows)
-    VT_FONT_TINY_60X13    = 1, // 4x6 ultra-compact (60 cols x 13 rows)
-    VT_FONT_STD_40X10     = 2  // 6x8 glcdfont standard (40 cols x 10 rows)
+    VT_FONT_COMPACT_48X11 = 0, // 80x28 Landscape (10x16 scaled 5x7) — default crisp workstation grid!
+    VT_FONT_TINY_60X13    = 1, // 100x34 Landscape (8x12 crisp 7x12) — high-density server terminal!
+    VT_FONT_STD_40X10     = 2  // 66x20 Landscape (12x20 large) — relaxed large terminal!
 } vt_font_mode_t;
 
 typedef struct {

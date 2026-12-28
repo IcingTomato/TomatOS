@@ -8,54 +8,41 @@ if [ -f "$IDF_EXPORT" ]; then
     source "$IDF_EXPORT"
 fi
 
-echo "=== [1/7] Building TomatOS Launcher (factory) ==="
-cd "$ROOT/launcher"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
+build_one() {
+    local dir="$1"
+    local out_bin="$2"
+    local dst="$3"
+    cd "$dir"
+    [ -f sdkconfig ] || idf.py set-target esp32s3
+    idf.py build
+    if [ -n "$dst" ]; then
+        cp "$dir/build/$out_bin" "$dst"
+    fi
+}
 
-echo "=== [2/7] Building SSH_Terminal (SD app) ==="
-cd "$ROOT/apps/ssh_terminal"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/ssh_terminal/build/SSH_Terminal.bin" "$ROOT/sdcard_files/apps/01_SSH_Terminal.bin"
+echo "=== [1/7] Building TomatOS Paper Launcher (factory) ==="
+build_one "$ROOT/launcher" "BYOK_Launcher.bin" ""
 
-echo "=== [3/7] Building Flip_Weather (SD app) ==="
-cd "$ROOT/apps/flip_weather"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/flip_weather/build/Flip_Weather.bin" "$ROOT/sdcard_files/apps/02_Flip_Weather.bin"
+echo "=== [2/7] Building 01_SSH_Terminal (800x480 Landscape) ==="
+build_one "$ROOT/apps/ssh_terminal" "SSH_Terminal.bin" "$ROOT/sdcard_files/apps/01_SSH_Terminal.bin"
 
-echo "=== [4/7] Building WiFi_Analyzer (SD app) ==="
-cd "$ROOT/apps/wifi_analyzer"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/wifi_analyzer/build/WiFi_Analyzer.bin" "$ROOT/sdcard_files/apps/04_WiFi_Analyzer.bin"
+echo "=== [3/7] Building 02_Flip_Weather (RX8130 RTC + E-Ink Desk Clock) ==="
+build_one "$ROOT/apps/flip_weather" "Flip_Weather.bin" "$ROOT/sdcard_files/apps/02_Flip_Weather.bin"
 
-echo "=== [5/7] Building Viz1090 (SD app) ==="
-cd "$ROOT/apps/viz1090"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/viz1090/build/Viz1090.bin" "$ROOT/sdcard_files/apps/05_Viz1090.bin"
+echo "=== [4/7] Building 04_WiFi_Analyzer (480x800 Spectrum) ==="
+build_one "$ROOT/apps/wifi_analyzer" "WiFi_Analyzer.bin" "$ROOT/sdcard_files/apps/04_WiFi_Analyzer.bin"
 
-echo "=== [6/7] Building Stock_Ticker (SD app) ==="
-cd "$ROOT/apps/stock_ticker"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/stock_ticker/build/Stock_Ticker.bin" "$ROOT/sdcard_files/apps/06_Stock_Ticker.bin"
+echo "=== [5/7] Building 05_Viz1090 (480x800 ADS-B Radar) ==="
+build_one "$ROOT/apps/viz1090" "Viz1090.bin" "$ROOT/sdcard_files/apps/05_Viz1090.bin"
 
-echo "=== [7/7] Building Ebook_Reader (SD app) ==="
-cd "$ROOT/apps/ebook_reader"
-[ -f sdkconfig ] || idf.py set-target esp32s3
-idf.py build
-cp "$ROOT/apps/ebook_reader/build/Ebook_Reader.bin" "$ROOT/sdcard_files/apps/07_Ebook_Reader.bin"
+echo "=== [6/7] Building 06_Stock_Ticker (480x800 Watchlist & K-Line) ==="
+build_one "$ROOT/apps/stock_ticker" "Stock_Ticker.bin" "$ROOT/sdcard_files/apps/06_Stock_Ticker.bin"
 
-if [ -f "$ROOT/../extracted/factory.bin" ] && [ -f "$ROOT/patch_origin_fw.py" ]; then
-    echo "=== [+] Generating patched Origin FW (LIGHT+EXEC -> TomatOS) ==="
-    python3 "$ROOT/patch_origin_fw.py"
-fi
+echo "=== [7/7] Building 07_Ebook_Reader (480x800 / 800x480 Songti Reader) ==="
+build_one "$ROOT/apps/ebook_reader" "Ebook_Reader.bin" "$ROOT/sdcard_files/apps/07_Ebook_Reader.bin"
 
 echo ""
-echo "=== BUILD COMPLETE ==="
+echo "=== BUILD COMPLETE (TomatOS Paper Edition) ==="
 ls -lh "$ROOT/launcher/build/BYOK_Launcher.bin" \
        "$ROOT/launcher/build/bootloader/bootloader.bin" \
        "$ROOT/launcher/build/partition_table/partition-table.bin" \

@@ -1,11 +1,14 @@
-// TomatOS Pocket E-Book Reader (07_Ebook_Reader.bin)
+// TomatOS Paper E-Book Reader (07_Ebook_Reader.bin) — Flagship 480x800 / 800x480 220-PPI E-Ink App
 // Supports EPUB (native ZIP + ROM tinfl DEFLATE), MOBI/PRC (PalmDOC LZ77), and TXT/MD
-// with full Chinese (12x12 & 14x14 CJK font packs in /sdcard/fonts/) + English word-wrap!
+// with full Simplified & Traditional Chinese + Georgia Serif Latin (16/20/24/28px BFNT font packs).
 //
-// Controls:
-//  - Bookshelf: UP/DOWN pick book, EXEC open, LIGHT backlight, PWR exit to TomatOS
-//  - Reading:   DOWN/UP next/prev page (hold to fast-turn), EXEC quick menu, LIGHT backlight, PWR bookshelf
-//  - Any view:  LIGHT+EXEC return to TomatOS immediately, hold POWER to power off
+// Touch-First Kindle-Style Controls:
+//  - Bookshelf: Tap book to read, swipe up/down or tap PREV/NEXT to page, bottom EXIT -> TomatOS
+//  - Reading:   Tap right 60% or swipe left = Next Page; tap left 25% or swipe right = Prev Page;
+//               tap center strip (or top bar) = Quick Settings Sheet (Chapters, Font 16..28px,
+//               Line Spacing, Portrait/Landscape 800x480, Light, Theme, Full Refresh, Shelf, TomatOS)
+//  - Side Keys: KEY1 = Prev Page, KEY2 = Next Page, KEY1 long = Menu, KEY2 long = Back,
+//               KEY1 + KEY2 hold = Return to TomatOS Launcher immediately!
 
 #include "book_engine.h"
 #include "byok_bsp.h"
@@ -26,15 +29,11 @@
 
 static const char *TAG = "ebook_reader";
 
-#define NVS_NS           "byok_rdr"
-#define READ_X0          4
-#define READ_X1          236
-#define READ_Y0          2
-#define READ_Y1          69  // Last drawable row is 68; row 69 stays blank above y=70 progress bar
-#define MAX_LINES_PAGE   10
+#define NVS_NS           "m5p_rdr"
+#define MAX_LINES_PAGE   48
 #define MAX_PAGE_STARTS  8192
-#define MENU_ITEM_COUNT  7
-#define LINE_GAP_MAX     5   // +0px .. +5px adjustable extra line spacing
+#define MENU_ITEM_COUNT  9
+#define LINE_GAP_MAX     10  // +0px .. +10px extra line spacing (2px steps)
 
 typedef enum {
     UI_SHELF = 0,
@@ -47,11 +46,9 @@ typedef struct {
     size_t end;
     int    y;
     int    h;
-    bool   has_cjk;
 } line_span_t;
 
-static const char *FONT_NAMES[RDR_FONT_COUNT] = {"12px Zpix", "16px Song", "Compact EN", "10px Pixel"};
-static const int   AUTO_STEPS[4]              = {0, 6, 12, 25};
+static const char *FONT_NAMES[RDR_FONT_COUNT] = {"16px Compact", "20px Songti", "24px Medium", "28px Large"};
 
 static book_shelf_item_t  *s_shelf        = NULL;
 static int                 s_shelf_cnt    = 0;
@@ -60,39 +57,42 @@ static int                 s_shelf_scroll = 0;
 
 static book_doc_t          s_doc;
 static rdr_ui_t            s_ui           = UI_SHELF;
-static rdr_font_mode_t     s_font         = RDR_FONT_COMPACT;
-static int                 s_line_gap     = 0; // 0..LINE_GAP_MAX extra pixels between lines
+static rdr_font_mode_t     s_font         = RDR_FONT_20;
+static int                 s_line_gap     = 2;
 static bool                s_dark_mode    = false;
-static int                 s_auto_sec     = 0; // 0=OFF, 6/12/25 sec auto-turn
+static bool                s_landscape    = false;
 
 static bool                s_menu_open    = false;
 static int                 s_menu_sel     = 0;
 static int                 s_toc_sel      = 0;
 static int                 s_toc_scroll   = 0;
 
-// Exact pre-paginated page start offsets for active chapter (computed in PSRAM in <2ms!)
 static uint32_t           *s_pages        = NULL;
 static int                 s_page_cnt     = 0;
 static int                 s_cur_page     = 0;
 
-static int64_t             s_last_turn_ms = 0;
 static bool                s_state_dirty  = false;
 static int64_t             s_last_save_ms = 0;
-
 static int                 s_batt_pct     = -1;
 static byok_charge_state_t s_chg          = BYOK_CHG_DISCHARGE;
 static int64_t             s_last_batt_ms = 0;
 
-// ---------- Preferences ----------
+// Dynamic reading viewport margins for Portrait (480x800) & Landscape (800x480)
+static inline int read_x0(void) { return s_landscape ? 36 : 24; }
+static inline int read_x1(void) { return BYOK_LCD_W - (s_landscape ? 36 : 24); }
+static inline int read_y0(void) { return 46; }
+static inline int read_y1(void) { return BYOK_LCD_H - 44; }
+static inline int shelf_row_h(void) { return 64; }
+static inline int shelf_vis_rows(void) { return (BYOK_LCD_H - 160) / shelf_row_h(); }
 
 static void prefs_load(void) {
     s_dark_mode = byok_settings_load_dark_mode();
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
-    uint8_t fm = 0, au = 0, lg = 0;
+    uint8_t fm = 1, lg = 2, ls = 0;
     if (nvs_get_u8(h, "font", &fm) == ESP_OK && fm < RDR_FONT_COUNT) s_font = (rdr_font_mode_t)fm;
-    if (nvs_get_u8(h, "auto", &au) == ESP_OK) s_auto_sec = au;
     if (nvs_get_u8(h, "lgap", &lg) == ESP_OK && lg <= LINE_GAP_MAX) s_line_gap = (int)lg;
+    if (nvs_get_u8(h, "land", &ls) == ESP_OK) s_landscape = (ls != 0);
     nvs_close(h);
 }
 
@@ -100,8 +100,8 @@ static void prefs_save(void) {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_u8(h, "font", (uint8_t)s_font);
-        nvs_set_u8(h, "auto", (uint8_t)s_auto_sec);
         nvs_set_u8(h, "lgap", (uint8_t)s_line_gap);
+        nvs_set_u8(h, "land", s_landscape ? 1 : 0);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -116,7 +116,7 @@ static void flush_bookmark_now(void) {
     }
 }
 
-// ---------- Mixed CJK + English Word-Wrap Layout & Pagination Engine ----------
+// ---------- Mixed CJK + English Word-Wrap Pagination Engine ----------
 
 static bool is_ascii_word_char(uint32_t cp) {
     return (cp >= '0' && cp <= '9') ||
@@ -124,51 +124,33 @@ static bool is_ascii_word_char(uint32_t cp) {
            (cp >= 'a' && cp <= 'z') ||
            cp == '\'' || cp == '-' ||
            cp == '"' || cp == '(' || cp == '[' ||
-           cp == 0x2018 || cp == 0x2019 || cp == 0x201C; // keep opening quotes & apostrophes glued to their word!
+           cp == 0x2018 || cp == 0x2019 || cp == 0x201C;
 }
 
-static bool needs_cjk_row_height(uint32_t cp) {
-    // Latin-1, Greek, curly quotes, dashes, arrows, and math fit inside Compact EN 9px rows;
-    // circled numbers, box-drawing, Kana, CJK punctuation, and Hanzi expand row cleanly to 13px.
-    return cp >= 0x2460;
-}
-
-static int font_glyph_fit_h(rdr_font_mode_t mode) {
-    switch (mode) {
-        case RDR_FONT_SMALL_CJK: return cjk_font_has_size(10) ? 10 : 12;
-        case RDR_FONT_LARGE:     return cjk_font_has_size(16) ? 16 : 14;
-        case RDR_FONT_TINY_EN:   return 8;
-        default:                 return 12;
-    }
-}
-
-// Layout one page starting at byte offset `start_off`, returning lines & next page offset.
-// Applies user-selected s_line_gap between lines (never wasting space after the bottom line!)
-// and auto-expands mixed CJK rows in Compact EN mode so lines never overlap.
 static size_t layout_page(const char *buf, size_t len, size_t start_off,
                           rdr_font_mode_t mode, line_span_t *out_lines, int *out_n) {
-    int base_lh    = rdr_line_height(mode);
-    int base_step  = base_lh + s_line_gap;
-    int base_fit_h = font_glyph_fit_h(mode);
-    const int max_w = READ_X1 - READ_X0;
+    int base_lh = rdr_line_height(mode);
+    int step    = base_lh + s_line_gap;
+    int fit_h   = rdr_glyph_height(mode);
+    int x0 = read_x0(), x1 = read_x1(), y0 = read_y0(), y1 = read_y1();
+    int max_w = x1 - x0;
 
     const char *base = buf;
     const char *end  = buf + len;
     const char *p    = buf + start_off;
     int nlines = 0;
-    int cur_y  = READ_Y0;
+    int cur_y  = y0;
 
-    // Skip stray leading blank lines at very top of a page
     while (p < end && (*p == '\n' || *p == '\r')) p++;
 
-    while (p < end && nlines < MAX_LINES_PAGE && (cur_y + base_fit_h) <= READ_Y1) {
-        // Trim leading ASCII spaces on wrapped continuation lines (preserve CJK fullwidth indent \u3000!)
+    while (p < end && nlines < MAX_LINES_PAGE && (cur_y + fit_h) <= y1) {
         while (p < end && *p == ' ') p++;
         if (p >= end) break;
         if (*p == '\n') {
-            int bh = ((mode == RDR_FONT_TINY_EN) ? 6 : (base_lh / 2 + 2)) + (s_line_gap / 2);
-            if (cur_y + bh > READ_Y1) break;
-            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base), cur_y, bh, false};
+            int bh = (base_lh / 2) + (s_line_gap / 2);
+            if (bh < 8) bh = 8;
+            if (cur_y + bh > y1) break;
+            if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(p - base), (size_t)(p - base), cur_y, bh};
             cur_y += bh;
             nlines++;
             p++;
@@ -179,7 +161,6 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
         const char *last_break = NULL;
         const char *lend = p;
         int w = 0;
-        bool has_cjk = false;
 
         while (p < end) {
             const char *cur_pos = p;
@@ -204,9 +185,7 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
                 }
                 goto finish_line;
             }
-            if (needs_cjk_row_height(cp)) has_cjk = true;
             w += cw;
-
             if (cp == ' ' || !is_ascii_word_char(cp)) {
                 last_break = p;
             }
@@ -214,15 +193,8 @@ static size_t layout_page(const char *buf, size_t len, size_t start_off,
         lend = p;
 
     finish_line:;
-        int fit_h    = (mode == RDR_FONT_TINY_EN && has_cjk) ? 12 : base_fit_h;
-        int row_step = (mode == RDR_FONT_TINY_EN && has_cjk) ? (13 + s_line_gap) : base_step;
-        if (cur_y + fit_h > READ_Y1 && nlines > 0) {
-            // Line doesn't fit on this page after CJK height expansion: rewind to start of this line!
-            p = lstart;
-            break;
-        }
-        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(lend - base), cur_y, row_step, has_cjk};
-        cur_y += row_step;
+        if (out_lines) out_lines[nlines] = (line_span_t){(size_t)(lstart - base), (size_t)(lend - base), cur_y, step};
+        cur_y += step;
         nlines++;
     }
 
@@ -247,7 +219,6 @@ static void rebuild_chapter_pages(size_t anchor_offset) {
         off = nxt;
     }
 
-    // Locate page covering anchor_offset
     for (int i = 0; i < s_page_cnt; i++) {
         if (s_pages[i] <= anchor_offset) s_cur_page = i;
         else break;
@@ -255,52 +226,65 @@ static void rebuild_chapter_pages(size_t anchor_offset) {
     if (s_page_cnt > 0) s_doc.cur_offset = s_pages[s_cur_page];
 }
 
-// ---------- UI Renderers ----------
+// ---------- UI Drawing Helpers ----------
 
-static void draw_top_strip(const char *left) {
-    byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 10, false);
-
-    int x = BYOK_LCD_W - 4;
-    bool chg = (s_chg == BYOK_CHG_CHARGING);
-    if (s_batt_pct >= 0) {
-        char pbuf[16];
-        snprintf(pbuf, sizeof(pbuf), "%d%%", s_batt_pct);
-        int pw = byok_gfx_ui_width(pbuf);
-        x -= pw;
-        byok_gfx_str_ui(x, 2, pbuf, false);
-        x -= 3;
-    } else if (chg) {
-        int pw = byok_gfx_ui_width("CHG");
-        x -= pw;
-        byok_gfx_str_ui(x, 2, "CHG", false);
-        x -= 3;
+static void draw_bottom_dock(const char *b0, const char *b1, const char *b2, const char *b3) {
+    int sw = BYOK_LCD_W, sh = BYOK_LCD_H;
+    int y0 = sh - 58;
+    byok_gfx_fill_rect(0, y0, sw, 58, false);
+    byok_gfx_fill_rect(0, y0, sw, 2, true);
+    const char *lbl[4] = {b0, b1, b2, b3};
+    int n = 0;
+    for (int i = 0; i < 4; i++) if (lbl[i] && lbl[i][0]) n++;
+    if (!n) return;
+    int seg = sw / n, idx = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!lbl[i] || !lbl[i][0]) continue;
+        int x0 = idx * seg;
+        if (idx > 0) byok_gfx_vline(x0, y0 + 12, 34, true);
+        int tw = byok_gfx_ui_width_s(lbl[i], 2);
+        int tx = x0 + (seg - tw) / 2;
+        if (tx < x0 + 4) tx = x0 + 4;
+        byok_gfx_str_ui_s_max(tx, y0 + 23, lbl[i], x0 + seg - 4, 2, false);
+        idx++;
     }
-    x -= 15;
-    byok_gfx_icon_battery(x, 1, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
+}
 
-    if (left) byok_gfx_str_ui_max(4, 2, left, x - 6, false);
-    byok_gfx_hline(0, 10, BYOK_LCD_W, true);
+static void draw_header_bar(const char *title, bool show_back) {
+    int sw = BYOK_LCD_W;
+    byok_gfx_fill_rect(0, 0, sw, 92, false);
+    byok_gfx_draw_status_icons_2x(sw - 16, 12, false, false, s_batt_pct, s_chg == BYOK_CHG_CHARGING);
+    byok_gfx_str_ui_s(20, 14, "TOMATOS READER", 2, false);
+
+    int tx = 20;
+    if (show_back) {
+        byok_gfx_line(34, 52, 22, 64, true);
+        byok_gfx_line(35, 52, 23, 64, true);
+        byok_gfx_line(22, 64, 34, 76, true);
+        byok_gfx_line(23, 64, 35, 76, true);
+        byok_gfx_fill_rect(24, 63, 22, 3, true);
+        tx = 60;
+    }
+    byok_gfx_str7x12_s_max(tx, 50, title, sw - 20, 2, false);
+    byok_gfx_hline(20, 90, sw - 40, true);
 }
 
 static void render_shelf(void) {
     byok_gfx_clear(true);
+    int sw = BYOK_LCD_W;
+    int vis = shelf_vis_rows();
+    int rh = shelf_row_h();
 
-    char hdr[64];
-    if (s_shelf_cnt > 0) {
-        snprintf(hdr, sizeof(hdr), "BOOKS (%d/%d)%s", s_shelf_sel + 1, s_shelf_cnt,
-                 cjk_font_has_size(12) ? "" : " [NO CJK]");
-    } else {
-        snprintf(hdr, sizeof(hdr), "BOOKS (0)%s",
-                 cjk_font_has_size(12) ? "" : " [NO CJK]");
-    }
-    draw_top_strip(hdr);
+    char hdr[48];
+    snprintf(hdr, sizeof(hdr), "Bookshelf (%d)", s_shelf_cnt);
+    draw_header_bar(hdr, true);
 
     if (s_shelf_cnt == 0) {
-        byok_gfx_str_ui(6, 22, "No books in /sdcard/books/", false);
-        byok_gfx_str_ui(6, 36, "Copy .epub / .mobi / .txt via", false);
-        byok_gfx_str_ui(6, 48, "Disk Mode or Files -> Wi-Fi Share", false);
+        byok_gfx_round_rect(24, 140, sw - 48, 220, 8, true);
+        byok_gfx_str7x12_s(44, 174, "No books in /books/", 2, false);
+        byok_gfx_str_ui_s(44, 224, "COPY .EPUB / .MOBI / .TXT TO", 2, false);
+        byok_gfx_str_ui_s(44, 254, "/SDCARD/BOOKS/ VIA DISK OR WI-FI", 2, false);
     } else {
-        const int vis = 4;
         if (s_shelf_sel < s_shelf_scroll) s_shelf_scroll = s_shelf_sel;
         if (s_shelf_sel >= s_shelf_scroll + vis) s_shelf_scroll = s_shelf_sel - vis + 1;
 
@@ -308,64 +292,84 @@ static void render_shelf(void) {
             int idx = s_shelf_scroll + row;
             if (idx >= s_shelf_cnt) break;
             const book_shelf_item_t *b = &s_shelf[idx];
-            int y = 13 + row * 14;
+            int y = 98 + row * rh;
             bool sel = (idx == s_shelf_sel);
 
-            // Right format badge (EPUB / MOBI / TXT)
-            const char *ftag = book_fmt_tag(b->fmt);
-            int fw = (int)strlen(ftag) * 4 + 4;
-            int fx = 232 - fw;
+            if (sel) byok_gfx_fill_rect(12, y + 8, 6, rh - 16, true);
 
+            const char *ftag = book_fmt_tag(b->fmt);
+            int bw = byok_gfx_ui_width_s(ftag, 2);
+            int bx = sw - 26 - bw;
             if (sel) {
-                byok_gfx_fill_rect(2, y, 3, 12, true);
-                byok_gfx_fill_rect(fx, y + 2, fw, 8, true);
-                byok_gfx_str4x6(fx + 2, y + 3, ftag, true);
+                byok_gfx_fill_rect(bx - 10, y + 18, bw + 20, 26, true);
+                byok_gfx_str_ui_s(bx, y + 25, ftag, 2, true);
             } else {
-                byok_gfx_rect(fx, y + 2, fw, 8, true);
-                byok_gfx_str4x6(fx + 2, y + 3, ftag, false);
+                byok_gfx_rect(bx - 10, y + 18, bw + 20, 26, true);
+                byok_gfx_str_ui_s(bx, y + 25, ftag, 2, false);
             }
 
-            // Render Simplified/Traditional Chinese & English title cleanly using 12px Zpix font
-            rdr_draw_utf8_ellip(sel ? 8 : 6, y, b->display_name, fx - 5, RDR_FONT_COMPACT, false);
+            rdr_draw_utf8_ellip(sel ? 28 : 22, y + (rh - rdr_glyph_height(RDR_FONT_20)) / 2,
+                                b->display_name, bx - 18, RDR_FONT_20, false);
+
+            for (int px = 22; px < sw - 22; px += 4) byok_gfx_pixel(px, y + rh - 1, true);
         }
-        byok_gfx_scrollbar(236, 13, 54, s_shelf_cnt, vis, s_shelf_scroll);
+        byok_gfx_scrollbar(sw - 10, 102, vis * rh - 8, s_shelf_cnt, vis, s_shelf_scroll);
     }
 
-    byok_gfx_hline(0, 69, BYOK_LCD_W, true);
-    byok_gfx_str_ui_max(4, 72, "UP/DN:Pick   EXEC:Read   PWR:TomatOS", BYOK_LCD_W - 4, false);
+    draw_bottom_dock("PREV", "NEXT", s_landscape ? "PORTRAIT" : "LANDSCAPE", "TOMATOS");
     byok_lcd_flush();
 }
 
 static void draw_read_menu_overlay(void) {
-    const int mx = 36, my = 2, mw = 168, mh = 75;
-    byok_gfx_fill_rect(mx + 2, my + 2, mw, mh, true);
-    byok_gfx_fill_rect(mx, my, mw, mh, false);
-    byok_gfx_rect(mx, my, mw, mh, true);
+    int sw = BYOK_LCD_W, sh = BYOK_LCD_H;
+    int mw = s_landscape ? 460 : 416;
+    int rh = s_landscape ? 42 : 58;
+    int mh = MENU_ITEM_COUNT * rh + 24;
+    int mx = (sw - mw) / 2;
+    int my = (sh - mh) / 2;
 
-    char items[MENU_ITEM_COUNT][40];
-    snprintf(items[0], sizeof(items[0]), "Chapters (%d/%d)", s_doc.cur_chapter + 1, s_doc.chapter_count);
-    snprintf(items[1], sizeof(items[1]), "Font:   %s", FONT_NAMES[s_font]);
-    if (s_line_gap == 0) snprintf(items[2], sizeof(items[2]), "Line:   +0px (Default)");
-    else snprintf(items[2], sizeof(items[2]), "Line:   +%dpx", s_line_gap);
-    snprintf(items[3], sizeof(items[3]), "Theme:  %s", s_dark_mode ? "Dark" : "Light");
-    if (s_auto_sec > 0) snprintf(items[4], sizeof(items[4]), "Auto:   Every %ds", s_auto_sec);
-    else snprintf(items[4], sizeof(items[4]), "Auto:   OFF");
-    snprintf(items[5], sizeof(items[5]), "Back to Bookshelf");
-    snprintf(items[6], sizeof(items[6]), "Return to TomatOS");
+    byok_gfx_fill_rect(mx + 6, my + 6, mw, mh, true);
+    byok_gfx_fill_rect(mx, my, mw, mh, false);
+    byok_gfx_round_rect(mx, my, mw, mh, 8, true);
+    byok_gfx_round_rect(mx + 2, my + 2, mw - 4, mh - 4, 7, true);
+
+    char items[MENU_ITEM_COUNT][56];
+    snprintf(items[0], sizeof(items[0]), "CHAPTERS (%d / %d)", s_doc.cur_chapter + 1, s_doc.chapter_count);
+    snprintf(items[1], sizeof(items[1]), "FONT:  %s", FONT_NAMES[s_font]);
+    snprintf(items[2], sizeof(items[2]), "LINE SPACING:  +%d PX", s_line_gap);
+    snprintf(items[3], sizeof(items[3]), "ORIENTATION:  %s", s_landscape ? "LANDSCAPE 800X480" : "PORTRAIT 480X800");
+    snprintf(items[4], sizeof(items[4]), "FRONTLIGHT:  %d%%", byok_backlight_get());
+    snprintf(items[5], sizeof(items[5]), "THEME:  %s", s_dark_mode ? "DARK E-INK" : "WHITE PAPER");
+    snprintf(items[6], sizeof(items[6]), "FULL SCREEN REFRESH");
+    snprintf(items[7], sizeof(items[7]), "BACK TO BOOKSHELF");
+    snprintf(items[8], sizeof(items[8]), "RETURN TO TOMATOS");
 
     for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-        int y = my + 3 + i * 10;
-        if (i == s_menu_sel) {
-            byok_gfx_fill_rect(mx + 4, y - 1, mw - 8, 9, true);
-            byok_gfx_str_ui_max(mx + 8, y, items[i], mx + mw - 6, true);
+        int y = my + 12 + i * rh;
+        bool sel = (i == s_menu_sel);
+        if (sel) {
+            byok_gfx_fill_round_rect(mx + 12, y + 4, mw - 24, rh - 8, 4, true);
+            byok_gfx_str_ui_s_max(mx + 24, y + (rh - 12) / 2, items[i], mx + mw - 20, 2, true);
         } else {
-            byok_gfx_str_ui_max(mx + 8, y, items[i], mx + mw - 6, false);
+            byok_gfx_str_ui_s_max(mx + 24, y + (rh - 12) / 2, items[i], mx + mw - 20, 2, false);
+        }
+        if (i < MENU_ITEM_COUNT - 1) {
+            for (int px = mx + 20; px < mx + mw - 20; px += 4) byok_gfx_pixel(px, y + rh - 1, true);
         }
     }
 }
 
 static void render_read(void) {
     byok_gfx_clear(true);
+    int sw = BYOK_LCD_W, sh = BYOK_LCD_H;
+    int x0 = read_x0(), x1 = read_x1();
+
+    // Subtle paper running header (book title + battery)
+    if (s_doc.open && s_doc.title[0]) {
+        rdr_draw_utf8_ellip(x0, 12, s_doc.title, sw - 120, RDR_FONT_16, false);
+    }
+    byok_gfx_draw_status_icons_2x(sw - 16, 12, false, false, s_batt_pct, s_chg == BYOK_CHG_CHARGING);
+    for (int px = x0; px < x1; px += 4) byok_gfx_pixel(px, 36, true);
 
     if (s_doc.open && s_doc.text_buf) {
         line_span_t lines[MAX_LINES_PAGE];
@@ -376,59 +380,33 @@ static void render_read(void) {
             int y = lines[i].y;
             const char *p   = s_doc.text_buf + lines[i].start;
             const char *end = s_doc.text_buf + lines[i].end;
-            int cx = READ_X0;
+            int cx = x0;
             while (p < end) {
                 uint32_t cp = utf8_next(&p, end);
                 if (cp == 0 || cp == '\n' || cp == '\r') break;
                 int adv = rdr_char_width(cp, s_font);
-                if (cx + adv > READ_X1) break;
-                // Vertically align 5x7 ASCII slightly lower when sharing a row with 12x12 CJK
-                int dy = (s_font == RDR_FONT_TINY_EN && lines[i].has_cjk && cp < 0x80) ? 2 : 0;
-                rdr_draw_cp(cx, y + dy, cp, s_font, false);
+                if (cx + adv > x1) break;
+                rdr_draw_cp(cx, y, cp, s_font, false);
                 cx += adv;
             }
         }
     }
 
-    // Minimal 10px bottom reading footer: thin 1px progress bar at y=70 (clean 1px gap above & below)
+    // Minimalist book footer: 2px progress bar + chapter/page/percentage
     int pm = book_progress_permille(&s_doc);
-    byok_gfx_hline(0, 70, BYOK_LCD_W, false);
-    for (int x = 0; x < BYOK_LCD_W; x += 3) byok_gfx_pixel(x, 70, true); // dotted track
-    int bar_w = (BYOK_LCD_W * pm) / 1000;
-    if (bar_w > 0) byok_gfx_hline(0, 70, bar_w, true);
+    int fy = sh - 36;
+    for (int x = x0; x < x1; x += 4) byok_gfx_pixel(x, fy, true);
+    int bw = ((x1 - x0) * pm) / 1000;
+    if (bw > 0) byok_gfx_fill_rect(x0, fy - 1, bw, 3, true);
 
-    char left_info[72];
-    if (s_auto_sec > 0) {
-        snprintf(left_info, sizeof(left_info), "C%d/%d P%d/%d  A%ds",
-                 s_doc.cur_chapter + 1, s_doc.chapter_count,
-                 s_cur_page + 1, s_page_cnt > 0 ? s_page_cnt : 1, s_auto_sec);
-    } else {
-        snprintf(left_info, sizeof(left_info), "C%d/%d P%d/%d",
-                 s_doc.cur_chapter + 1, s_doc.chapter_count,
-                 s_cur_page + 1, s_page_cnt > 0 ? s_page_cnt : 1);
-    }
-    byok_gfx_str4x6(4, 73, left_info, false);
-
-    // Right side: percentage + compact battery
-    int rx = 236;
-    bool chg = (s_chg == BYOK_CHG_CHARGING);
-    if (s_batt_pct >= 0) {
-        char bb[12];
-        snprintf(bb, sizeof(bb), "%d%%", s_batt_pct);
-        int bw = (int)strlen(bb) * 4;
-        rx -= bw;
-        byok_gfx_str4x6(rx, 73, bb, false);
-        rx -= 2;
-    }
-    rx -= 15;
-    byok_gfx_icon_battery(rx, 72, s_batt_pct >= 0 ? s_batt_pct : (chg ? 60 : 0), chg);
-    if (chg) rx -= 5;
-
-    char pct_s[16];
-    snprintf(pct_s, sizeof(pct_s), "%d.%d%%", pm / 10, pm % 10);
-    int pw = (int)strlen(pct_s) * 4;
-    rx -= (pw + 5);
-    byok_gfx_str4x6(rx, 73, pct_s, false);
+    char left[48], right[32];
+    snprintf(left, sizeof(left), "CH %d/%d  P %d/%d",
+             s_doc.cur_chapter + 1, s_doc.chapter_count,
+             s_cur_page + 1, s_page_cnt > 0 ? s_page_cnt : 1);
+    snprintf(right, sizeof(right), "%d.%d%%", pm / 10, pm % 10);
+    byok_gfx_str_ui_s(x0, fy + 10, left, 2, false);
+    int rw = byok_gfx_ui_width_s(right, 2);
+    byok_gfx_str_ui_s(x1 - rw, fy + 10, right, 2, false);
 
     if (s_menu_open) draw_read_menu_overlay();
     byok_lcd_flush();
@@ -436,33 +414,39 @@ static void render_read(void) {
 
 static void render_toc(void) {
     byok_gfx_clear(true);
+    int sw = BYOK_LCD_W;
+    int vis = shelf_vis_rows();
+    int rh = shelf_row_h();
 
     char hdr[48];
-    snprintf(hdr, sizeof(hdr), "CHAPTERS (%d)", s_doc.chapter_count);
-    draw_top_strip(hdr);
+    snprintf(hdr, sizeof(hdr), "Chapters (%d)", s_doc.chapter_count);
+    draw_header_bar(hdr, true);
 
-    const int vis = 4;
     if (s_toc_sel < s_toc_scroll) s_toc_scroll = s_toc_sel;
     if (s_toc_sel >= s_toc_scroll + vis) s_toc_scroll = s_toc_sel - vis + 1;
 
     for (int row = 0; row < vis; row++) {
         int idx = s_toc_scroll + row;
         if (idx >= s_doc.chapter_count) break;
-        int y = 13 + row * 14;
+        int y = 98 + row * rh;
         bool sel = (idx == s_toc_sel);
         bool cur = (idx == s_doc.cur_chapter);
 
-        if (sel) byok_gfx_fill_rect(2, y, 3, 12, true);
+        if (sel) byok_gfx_fill_rect(12, y + 8, 6, rh - 16, true);
+        int max_x = sw - 26;
         if (cur) {
-            byok_gfx_fill_rect(212, y + 2, 18, 8, true);
-            byok_gfx_str4x6(214, y + 3, "NOW", true);
+            int bx = sw - 86;
+            byok_gfx_fill_rect(bx, y + 18, 60, 26, true);
+            byok_gfx_str_ui_s(bx + 12, y + 25, "NOW", 2, true);
+            max_x = bx - 12;
         }
-        rdr_draw_utf8_ellip(sel ? 8 : 6, y, s_doc.chapters[idx].title, cur ? 208 : 232, RDR_FONT_COMPACT, false);
+        rdr_draw_utf8_ellip(sel ? 28 : 22, y + (rh - rdr_glyph_height(RDR_FONT_20)) / 2,
+                            s_doc.chapters[idx].title, max_x, RDR_FONT_20, false);
+        for (int px = 22; px < sw - 22; px += 4) byok_gfx_pixel(px, y + rh - 1, true);
     }
 
-    byok_gfx_scrollbar(236, 13, 54, s_doc.chapter_count, vis, s_toc_scroll);
-    byok_gfx_hline(0, 69, BYOK_LCD_W, true);
-    byok_gfx_str_ui_max(4, 72, "UP/DN:Pick   EXEC:Jump   PWR:Back", BYOK_LCD_W - 4, false);
+    byok_gfx_scrollbar(sw - 10, 102, vis * rh - 8, s_doc.chapter_count, vis, s_toc_scroll);
+    draw_bottom_dock("PREV", "NEXT", "BACK", NULL);
     byok_lcd_flush();
 }
 
@@ -474,25 +458,20 @@ static void render_current(void) {
     }
 }
 
-// ---------- Page Turning & Book Switching ----------
+// ---------- Actions ----------
 
-static void show_loading_banner(const char *msg) {
-    byok_gfx_fill_rect(0, 0, BYOK_LCD_W, 20, true);
-    byok_gfx_str_ui_max(6, 7, msg, BYOK_LCD_W - 6, true);
-    byok_lcd_flush();
-}
-
-static void open_selected_book(void) {
-    if (!s_shelf || s_shelf_sel < 0 || s_shelf_sel >= s_shelf_cnt) return;
-    const book_shelf_item_t *b = &s_shelf[s_shelf_sel];
-    show_loading_banner("Opening book...");
+static void open_book_idx(int idx) {
+    if (!s_shelf || idx < 0 || idx >= s_shelf_cnt) return;
+    s_shelf_sel = idx;
+    const book_shelf_item_t *b = &s_shelf[idx];
+    byok_gfx_toast("OPENING BOOK", b->display_name, "Parsing chapters...");
 
     int saved_ch = 0;
     size_t saved_off = 0;
     book_state_load(b->filename, &saved_ch, &saved_off);
 
     if (!book_open(&s_doc, b->path, saved_ch, saved_off)) {
-        byok_gfx_toast("OPEN FAILED", s_doc.err_msg[0] ? s_doc.err_msg : "Unsupported file", "Press any key");
+        byok_gfx_toast("OPEN FAILED", s_doc.err_msg[0] ? s_doc.err_msg : "Unsupported file", "");
         vTaskDelay(pdMS_TO_TICKS(1600));
         return;
     }
@@ -500,7 +479,6 @@ static void open_selected_book(void) {
     s_ui = UI_READ;
     s_menu_open = false;
     s_state_dirty = false;
-    s_last_turn_ms = esp_timer_get_time() / 1000LL;
 }
 
 static void turn_page_next(void) {
@@ -510,7 +488,7 @@ static void turn_page_next(void) {
         s_doc.cur_offset = s_pages[s_cur_page];
         s_state_dirty = true;
     } else if (s_doc.cur_chapter + 1 < s_doc.chapter_count) {
-        show_loading_banner("Next chapter...");
+        byok_gfx_toast("NEXT CHAPTER", "Loading...", "");
         book_load_chapter(&s_doc, s_doc.cur_chapter + 1, 0);
         rebuild_chapter_pages(0);
         s_state_dirty = true;
@@ -525,7 +503,7 @@ static void turn_page_prev(void) {
         s_doc.cur_offset = s_pages[s_cur_page];
         s_state_dirty = true;
     } else if (s_doc.cur_chapter > 0) {
-        show_loading_banner("Previous chapter...");
+        byok_gfx_toast("PREVIOUS CHAPTER", "Loading...", "");
         book_load_chapter(&s_doc, s_doc.cur_chapter - 1, 0);
         rebuild_chapter_pages(0);
         if (s_page_cnt > 0) {
@@ -535,13 +513,6 @@ static void turn_page_prev(void) {
         s_state_dirty = true;
         flush_bookmark_now();
     }
-}
-
-static int next_auto_step(int cur) {
-    for (int i = 0; i < 4; i++) {
-        if (cur < AUTO_STEPS[i]) return AUTO_STEPS[i];
-    }
-    return AUTO_STEPS[0];
 }
 
 static void stop_and_exit(bool power_off) {
@@ -557,6 +528,179 @@ static void stop_and_exit(bool power_off) {
     else byok_return_to_launcher();
 }
 
+static void exec_menu_item(int idx) {
+    switch (idx) {
+        case 0: // Chapters
+            s_menu_open = false;
+            s_toc_sel = s_doc.cur_chapter;
+            s_toc_scroll = (s_toc_sel > 2) ? (s_toc_sel - 2) : 0;
+            s_ui = UI_TOC;
+            break;
+        case 1: // Font size
+            s_font = (rdr_font_mode_t)((s_font + 1) % RDR_FONT_COUNT);
+            rebuild_chapter_pages(s_doc.cur_offset);
+            prefs_save();
+            break;
+        case 2: // Line spacing
+            s_line_gap = (s_line_gap + 2) % (LINE_GAP_MAX + 2);
+            rebuild_chapter_pages(s_doc.cur_offset);
+            prefs_save();
+            break;
+        case 3: // Portrait / Landscape 800x480 rotation
+            s_landscape = !s_landscape;
+            m5p_lcd_set_landscape(s_landscape);
+            rebuild_chapter_pages(s_doc.cur_offset);
+            prefs_save();
+            s_menu_open = false;
+            render_current();
+            m5p_lcd_flush_full();
+            break;
+        case 4: // Frontlight
+            byok_backlight_cycle();
+            byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
+            break;
+        case 5: // Theme
+            s_dark_mode = !s_dark_mode;
+            byok_lcd_set_dark_mode(s_dark_mode);
+            prefs_save();
+            break;
+        case 6: // Full screen clean refresh
+            s_menu_open = false;
+            render_current();
+            m5p_lcd_flush_full();
+            break;
+        case 7: // Bookshelf
+            flush_bookmark_now();
+            book_close(&s_doc);
+            s_menu_open = false;
+            s_ui = UI_SHELF;
+            break;
+        case 8: // TomatOS
+            stop_and_exit(false);
+            break;
+    }
+}
+
+static bool handle_touch(const m5p_touch_event_t *tev) {
+    if (!tev || tev->kind == M5P_TOUCH_NONE) return false;
+    int x = tev->x, y = tev->y;
+    int sw = BYOK_LCD_W, sh = BYOK_LCD_H;
+    bool is_tap = (tev->kind == M5P_TOUCH_TAP);
+
+    if (s_ui == UI_SHELF) {
+        int vis = shelf_vis_rows(), rh = shelf_row_h();
+        if (is_tap && x < 72 && y >= 36 && y < 92) { stop_and_exit(false); return true; }
+        if (tev->kind == M5P_TOUCH_SWIPE_UP && s_shelf_scroll + vis < s_shelf_cnt) {
+            s_shelf_scroll += vis; s_shelf_sel = s_shelf_scroll; return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_DOWN && s_shelf_scroll > 0) {
+            s_shelf_scroll -= vis; if (s_shelf_scroll < 0) s_shelf_scroll = 0; s_shelf_sel = s_shelf_scroll; return true;
+        }
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 4) / sw;
+            if (slot == 0 && s_shelf_scroll > 0) {
+                s_shelf_scroll -= vis; if (s_shelf_scroll < 0) s_shelf_scroll = 0; s_shelf_sel = s_shelf_scroll;
+            } else if (slot == 1 && s_shelf_scroll + vis < s_shelf_cnt) {
+                s_shelf_scroll += vis; s_shelf_sel = s_shelf_scroll;
+            } else if (slot == 2) {
+                s_landscape = !s_landscape;
+                m5p_lcd_set_landscape(s_landscape);
+                prefs_save();
+                render_current();
+                m5p_lcd_flush_full();
+                return false;
+            } else if (slot == 3) {
+                stop_and_exit(false);
+            }
+            return true;
+        }
+        if (is_tap && y >= 98 && y < 98 + vis * rh) {
+            int idx = s_shelf_scroll + (y - 98) / rh;
+            if (idx >= 0 && idx < s_shelf_cnt) {
+                open_book_idx(idx);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (s_ui == UI_TOC) {
+        int vis = shelf_vis_rows(), rh = shelf_row_h();
+        if ((is_tap && x < 72 && y >= 36 && y < 92) || tev->kind == M5P_TOUCH_SWIPE_RIGHT) {
+            s_ui = UI_READ; return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_UP && s_toc_scroll + vis < s_doc.chapter_count) {
+            s_toc_scroll += vis; s_toc_sel = s_toc_scroll; return true;
+        }
+        if (tev->kind == M5P_TOUCH_SWIPE_DOWN && s_toc_scroll > 0) {
+            s_toc_scroll -= vis; if (s_toc_scroll < 0) s_toc_scroll = 0; s_toc_sel = s_toc_scroll; return true;
+        }
+        if (is_tap && y >= sh - 58) {
+            int slot = (x * 3) / sw;
+            if (slot == 0 && s_toc_scroll > 0) {
+                s_toc_scroll -= vis; if (s_toc_scroll < 0) s_toc_scroll = 0; s_toc_sel = s_toc_scroll;
+            } else if (slot == 1 && s_toc_scroll + vis < s_doc.chapter_count) {
+                s_toc_scroll += vis; s_toc_sel = s_toc_scroll;
+            } else if (slot == 2) {
+                s_ui = UI_READ;
+            }
+            return true;
+        }
+        if (is_tap && y >= 98 && y < 98 + vis * rh) {
+            int idx = s_toc_scroll + (y - 98) / rh;
+            if (idx >= 0 && idx < s_doc.chapter_count) {
+                byok_gfx_toast("JUMPING", s_doc.chapters[idx].title, "");
+                book_load_chapter(&s_doc, idx, 0);
+                rebuild_chapter_pages(0);
+                s_state_dirty = true;
+                flush_bookmark_now();
+                s_ui = UI_READ;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // UI_READ
+    if (s_menu_open) {
+        if (!is_tap) { s_menu_open = false; return true; }
+        int mw = s_landscape ? 460 : 416;
+        int rh = s_landscape ? 42 : 58;
+        int mh = MENU_ITEM_COUNT * rh + 24;
+        int mx = (sw - mw) / 2;
+        int my = (sh - mh) / 2;
+        if (x >= mx && x <= mx + mw && y >= my + 12 && y < my + 12 + MENU_ITEM_COUNT * rh) {
+            int idx = (y - (my + 12)) / rh;
+            s_menu_sel = idx;
+            exec_menu_item(idx);
+            return true;
+        }
+        s_menu_open = false;
+        return true;
+    }
+
+    // Kindle-style reading gestures & tap zones
+    if (tev->kind == M5P_TOUCH_SWIPE_LEFT || tev->kind == M5P_TOUCH_SWIPE_UP) {
+        turn_page_next();
+        return true;
+    }
+    if (tev->kind == M5P_TOUCH_SWIPE_RIGHT || tev->kind == M5P_TOUCH_SWIPE_DOWN) {
+        turn_page_prev();
+        return true;
+    }
+    if (is_tap || tev->kind == M5P_TOUCH_LONG) {
+        // Center tap or top bar -> Quick Menu
+        if (y < 76 || (x >= sw * 28 / 100 && x <= sw * 66 / 100 && y >= sh * 25 / 100 && y <= sh * 75 / 100)) {
+            s_menu_open = true;
+            return true;
+        }
+        if (x < sw * 35 / 100) turn_page_prev();
+        else                   turn_page_next();
+        return true;
+    }
+    return false;
+}
+
 void app_main(void) {
     byok_power_latch_on();
 
@@ -566,21 +710,22 @@ void app_main(void) {
         nvs_flash_init();
     }
 
-    int bl = 50;
+    int bl = 20;
     uint8_t ct = BYOK_LCD_DEFAULT_CONTRAST;
     byok_settings_load(&bl, &ct);
     prefs_load();
     byok_backlight_set(bl);
 
     byok_led_init();
-    byok_led_set(BYOK_LED_BREATHE, 18, 12, 4); // Warm cozy reading lamp amber
     byok_lcd_init();
     byok_lcd_set_bias(byok_settings_load_bias());
     byok_lcd_set_contrast(ct);
     byok_lcd_set_dark_mode(s_dark_mode);
+    m5p_lcd_set_landscape(s_landscape);
     byok_buttons_init();
+    m5p_touch_init();
 
-    show_loading_banner("Loading CJK fonts & shelf...");
+    byok_gfx_toast("TOMATOS READER", "Mounting MicroSD & Fonts...", "");
     byok_sd_mount();
     cjk_font_init();
     s_shelf = heap_caps_calloc(BOOK_MAX_LIST, sizeof(book_shelf_item_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -591,50 +736,35 @@ void app_main(void) {
     s_chg = byok_power_charge_state();
     s_last_batt_ms = esp_timer_get_time() / 1000LL;
     s_last_save_ms = s_last_batt_ms;
-    s_last_turn_ms = s_last_batt_ms;
 
-    ESP_LOGI(TAG, "E-Book Reader ready (%d books, cjk10=%d cjk12=%d cjk16=%d)",
-             s_shelf_cnt, cjk_font_has_size(10), cjk_font_has_size(12), cjk_font_has_size(16));
+    ESP_LOGI(TAG, "Paper E-Book Reader ready (%d books, cjk16=%d 20=%d 24=%d 28=%d)",
+             s_shelf_cnt, cjk_font_has_size(16), cjk_font_has_size(20),
+             cjk_font_has_size(24), cjk_font_has_size(28));
     render_current();
 
+    int last_batt_disp = s_batt_pct;
     for (;;) {
         bool dirty = false;
+
+        m5p_touch_event_t tev;
+        while (m5p_touch_poll(&tev, 0)) {
+            if (handle_touch(&tev)) dirty = true;
+        }
+
         byok_btn_event_t bev;
         while (byok_buttons_poll(&bev, 0)) {
-            s_last_turn_ms = esp_timer_get_time() / 1000LL;
-
             if (bev.kind == BYOK_BTN_EVT_COMBO_LAUNCHER) {
                 stop_and_exit(false);
-            } else if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_LONG) {
-                stop_and_exit(true);
-            } else if (bev.id == BYOK_BTN_LIGHT && bev.kind == BYOK_BTN_EVT_PRESS) {
-                byok_backlight_cycle();
-                byok_settings_save(byok_backlight_get(), byok_lcd_get_contrast());
             } else if (s_ui == UI_SHELF) {
-                if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    stop_and_exit(false);
-                } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    if (s_shelf_cnt > 0) s_shelf_sel = (s_shelf_sel + s_shelf_cnt - 1) % s_shelf_cnt;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_DOWN && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    if (s_shelf_cnt > 0) s_shelf_sel = (s_shelf_sel + 1) % s_shelf_cnt;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_EXECUTE && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    open_selected_book();
-                    dirty = true;
-                }
+                if (bev.id == BYOK_BTN_POWER) stop_and_exit(false);
+                else if (bev.id == BYOK_BTN_UP && s_shelf_cnt > 0) { s_shelf_sel = (s_shelf_sel + s_shelf_cnt - 1) % s_shelf_cnt; dirty = true; }
+                else if (bev.id == BYOK_BTN_DOWN && s_shelf_cnt > 0) { s_shelf_sel = (s_shelf_sel + 1) % s_shelf_cnt; dirty = true; }
+                else if (bev.id == BYOK_BTN_EXECUTE) { open_book_idx(s_shelf_sel); dirty = true; }
             } else if (s_ui == UI_TOC) {
-                if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    s_ui = UI_READ;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    if (s_doc.chapter_count > 0) s_toc_sel = (s_toc_sel + s_doc.chapter_count - 1) % s_doc.chapter_count;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_DOWN && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    if (s_doc.chapter_count > 0) s_toc_sel = (s_toc_sel + 1) % s_doc.chapter_count;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_EXECUTE && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    show_loading_banner("Jumping chapter...");
+                if (bev.id == BYOK_BTN_POWER) { s_ui = UI_READ; dirty = true; }
+                else if (bev.id == BYOK_BTN_UP && s_doc.chapter_count > 0) { s_toc_sel = (s_toc_sel + s_doc.chapter_count - 1) % s_doc.chapter_count; dirty = true; }
+                else if (bev.id == BYOK_BTN_DOWN && s_doc.chapter_count > 0) { s_toc_sel = (s_toc_sel + 1) % s_doc.chapter_count; dirty = true; }
+                else if (bev.id == BYOK_BTN_EXECUTE) {
                     book_load_chapter(&s_doc, s_toc_sel, 0);
                     rebuild_chapter_pages(0);
                     s_state_dirty = true;
@@ -643,96 +773,38 @@ void app_main(void) {
                     dirty = true;
                 }
             } else if (s_ui == UI_READ && s_menu_open) {
-                if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    s_menu_open = false;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    s_menu_sel = (s_menu_sel + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_DOWN && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    s_menu_sel = (s_menu_sel + 1) % MENU_ITEM_COUNT;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_EXECUTE && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    switch (s_menu_sel) {
-                        case 0:
-                            s_menu_open = false;
-                            s_toc_sel = s_doc.cur_chapter;
-                            s_toc_scroll = (s_toc_sel > 1) ? (s_toc_sel - 1) : 0;
-                            s_ui = UI_TOC;
-                            break;
-                        case 1:
-                            s_font = (rdr_font_mode_t)((s_font + 1) % RDR_FONT_COUNT);
-                            rebuild_chapter_pages(s_doc.cur_offset);
-                            prefs_save();
-                            break;
-                        case 2:
-                            s_line_gap = (s_line_gap + 1) % (LINE_GAP_MAX + 1);
-                            rebuild_chapter_pages(s_doc.cur_offset);
-                            prefs_save();
-                            break;
-                        case 3:
-                            s_dark_mode = !s_dark_mode;
-                            byok_lcd_set_dark_mode(s_dark_mode);
-                            prefs_save();
-                            break;
-                        case 4:
-                            s_auto_sec = next_auto_step(s_auto_sec);
-                            prefs_save();
-                            break;
-                        case 5:
-                            flush_bookmark_now();
-                            book_close(&s_doc);
-                            s_menu_open = false;
-                            s_ui = UI_SHELF;
-                            break;
-                        case 6:
-                            stop_and_exit(false);
-                            break;
-                    }
-                    dirty = true;
-                }
+                if (bev.id == BYOK_BTN_POWER) { s_menu_open = false; dirty = true; }
+                else if (bev.id == BYOK_BTN_UP) { s_menu_sel = (s_menu_sel + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT; dirty = true; }
+                else if (bev.id == BYOK_BTN_DOWN) { s_menu_sel = (s_menu_sel + 1) % MENU_ITEM_COUNT; dirty = true; }
+                else if (bev.id == BYOK_BTN_EXECUTE) { exec_menu_item(s_menu_sel); dirty = true; }
             } else if (s_ui == UI_READ) {
-                if (bev.id == BYOK_BTN_POWER && bev.kind == BYOK_BTN_EVT_PRESS) {
+                if (bev.id == BYOK_BTN_UP) { turn_page_prev(); dirty = true; }
+                else if (bev.id == BYOK_BTN_DOWN) { turn_page_next(); dirty = true; }
+                else if (bev.id == BYOK_BTN_EXECUTE) { s_menu_open = true; dirty = true; }
+                else if (bev.id == BYOK_BTN_POWER) {
                     flush_bookmark_now();
                     book_close(&s_doc);
                     s_ui = UI_SHELF;
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_DOWN && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    turn_page_next();
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_UP && (bev.kind == BYOK_BTN_EVT_PRESS || bev.kind == BYOK_BTN_EVT_REPEAT)) {
-                    turn_page_prev();
-                    dirty = true;
-                } else if (bev.id == BYOK_BTN_EXECUTE && bev.kind == BYOK_BTN_EVT_PRESS) {
-                    s_menu_open = true;
                     dirty = true;
                 }
             }
         }
 
         int64_t now_ms = esp_timer_get_time() / 1000LL;
-
-        // Auto page-turn when enabled
-        if (s_ui == UI_READ && !s_menu_open && s_auto_sec > 0 &&
-            (now_ms - s_last_turn_ms) >= (int64_t)s_auto_sec * 1000LL) {
-            s_last_turn_ms = now_ms;
-            turn_page_next();
-            dirty = true;
-        }
-
-        // Persist bookmark lazily every 5s after page turns (minimizes SD writes!)
         if (s_state_dirty && (now_ms - s_last_save_ms) >= 5000) {
             flush_bookmark_now();
         }
-
-        if ((now_ms - s_last_batt_ms) >= 15000) {
+        if (!dirty && (now_ms - s_last_batt_ms) >= 60000) {
             s_last_batt_ms = now_ms;
             s_batt_pct = byok_power_battery_pct();
             s_chg = byok_power_charge_state();
-            dirty = true;
+            if (abs(s_batt_pct - last_batt_disp) >= 3) dirty = true;
         }
 
-        if (dirty) render_current();
+        if (dirty) {
+            render_current();
+            last_batt_disp = s_batt_pct;
+        }
         vTaskDelay(pdMS_TO_TICKS(25));
     }
 }
