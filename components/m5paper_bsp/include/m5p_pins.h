@@ -44,4 +44,5 @@
 #define M5P_IOE_RGB_GREEN       7   // P8:  Green LED (PWM_CH2)
 #define M5P_IOE_RGB_BLUE        8   // P9:  Blue LED (PWM_CH1)
 #define M5P_IOE_PDM_EN          11  // P12: PDM Mic power
+#define M5P_IOE_TOUCH_EN        12  // P13: FT6336G Capacitive Touch 3.3V power enable (HIGH = on!)
 #define M5P_IOE_TF_EN           13  // P14: MicroSD power enable (HIGH = on)

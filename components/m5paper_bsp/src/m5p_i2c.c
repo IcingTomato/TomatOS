@@ -287,18 +287,20 @@ esp_err_t m5p_pm1_init(void) {
     // 5. Disable M5IOE1 I2C idle sleep
     m5p_i2c_write_reg(M5P_ADDR_IOE1, IOE_REG_I2C_CFG, 0x00);
 
-    // 6. Power up EPD (P3=pin2) and pulse EPD_RST (P5=pin4) & TOUCH_RST (P6=pin5)
+    // 6. Power up EPD (P3=pin2) & Touch (P13=pin12), and pulse EPD_RST (P5=pin4) & TOUCH_RST (P6=pin5)
+    //    Matches official M5GFX pmic_ops::papermono_power_on (reg 0x04/0x06 bit 0x30 = P13 TOUCH_EN + P14 TF_EN!)
     m5p_ioe_pin_output(M5P_IOE_EPD_EN, true);
+    m5p_ioe_pin_output(M5P_IOE_TOUCH_EN, true);
+    m5p_ioe_pin_output(M5P_IOE_TF_EN, true);
     m5p_ioe_pin_output(M5P_IOE_EPD_RST, false);
     m5p_ioe_pin_output(M5P_IOE_TOUCH_RST, false);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(15));
     m5p_ioe_write(M5P_IOE_EPD_RST, true);
     m5p_ioe_write(M5P_IOE_TOUCH_RST, true);
-    vTaskDelay(pdMS_TO_TICKS(10));
+    vTaskDelay(pdMS_TO_TICKS(60)); // Allow FT6336G MCU to boot after TOUCH_EN + TOUCH_RST release
 
-    // 7. Configure MicroSD DET (P1=pin0 input pull-up) and TF_EN (P14=pin13 output)
+    // 7. Configure MicroSD DET (P1=pin0 input pull-up)
     m5p_ioe_pin_input(M5P_IOE_TF_DET, true);
-    m5p_ioe_pin_output(M5P_IOE_TF_EN, true); // Enable TF rail ready for SD mount
 
     // 8. Configure frontlight PWM0 on M5PM1 GPIO3 @ 5 kHz (push-pull + special func 11)
     m5p_i2c_bit_off(M5P_ADDR_PM1, PM1_REG_GPIO_DRV, (1u << 3));
